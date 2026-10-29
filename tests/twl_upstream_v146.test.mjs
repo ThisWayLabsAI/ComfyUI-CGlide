@@ -34,7 +34,7 @@ function harness({upscale=false}={}){
  const window={__h3RunOwner:{}},app={graph:{getNodeById:()=>node}};
  const clone=v=>structuredClone(v),uid=()=>String(Math.random()),proj=()=>p;
  const stash=()=>{p.shots[p.idx].state=clone(st)},load=s=>{st=JSON.parse(s)};
- const render=()=>{},commit=()=>{},renderShots=()=>{},paintRun=()=>{},snapProject=()=>{};
+ const render=()=>{},commit=()=>{},renderShots=()=>{},paintRun=()=>{},snapProject=()=>{},refreshLatentsSoon=()=>{};
  const scopeRange=scope=>scope==='clip'?[p.idx]:[0,1,2];
  const upscaleOn=()=>upscale,presetSubsampled=()=>false,videoPresetName=()=>'',shotLabel=s=>s.name;
  const alerts=[],prepared=[],queued=[],waited=[];const alert=m=>alerts.push(m),confirm=()=>true;
