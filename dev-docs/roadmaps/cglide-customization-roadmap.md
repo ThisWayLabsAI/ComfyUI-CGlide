@@ -6,7 +6,11 @@ This document records the planned TWL customizations, the extension surfaces the
 
 It is an internal development document, not part of the proposed upstream issue. The initial upstream request should remain small and reviewable.
 
-## Current checkpoint - 2026-10-22
+## Current checkpoint - 2026-10-29
+
+Upstream v1.4.8 (`4a3d60b`) is merged and tested on Core Dev (`dd3ee76`) and the separate runtime candidate `integration/twl-upstream-v1.4.8` (`1a9cd54`). The installed v1.4.6 branches remain active. See the [current handoff](../README.md) for exact CPU/browser verification, unchanged companion requirements, activation wiring, and remaining render-validation limits. Native and workspace autocomplete share upstream raw-tag suggestions through the existing capability; asynchronous latent recovery is guarded against stale projects and removed nodes. No stable promotion or installed restart was performed.
+
+## Previous checkpoint - 2026-10-22
 
 2026-10-22 implementation checkpoint: the user finished the Simon zoom evaluation (usable across all clips, better holding, green tint/darker contrast) and authorized remote backup plus resuming the dialogue creator. The prior deferred status is superseded. Both v1.4.6 integration branches and the two Dev planning commits are pushed. A dialogue prototype is implemented in the separate core Dev and companion feature worktrees, with transcript input/review, constrained queued Qwen ASR, word-aligned safe segmentation, locked Timeline audio, per-clip prompt review, saved overlap metadata, JSON export, and atomic create/Revert. See the [current handoff](../README.md) and [dialogue roadmap](timestamped-dialogue-clip-creator.md) for limitations and validation. Activation follow-up: the user authorized installing the matching prototype on both integration branches (core `5205959`, companion `79b1c30`). One Create clips launcher offers timestamped dialogue and fixed reference segments. ComfyUI restarted while idle, registered the backend, and passed a detached-node live UI check without graph/queue mutations. See the current handoff and dialogue timing clarification. ASR follow-up: the corrected adapter has now passed one real full-recording transcription and both overlap planners with exact spoken-text preservation; generated-video evaluation is pending. The dialogue UI includes H3-styled spinner/elapsed-time progress and optional hints guidance. See the current handoff. No stable promotion is authorized. Older dated notes below are historical.
 
@@ -648,7 +652,11 @@ Important regions:
 - `buildUI(node)`
   - Owns almost all private UI functions and state closures.
 - `attachPromptAutocomplete()` and `nextShotMarker()`
-  - Own the shared native `@` suggestion controller used by both the main prompt and companion workspaces.
+  - Own the shared native `@` and raw `<...>` suggestion controller used by both the main prompt and companion workspaces.
+- `subjectNums`, `subjectSource`, `rawItems`, and `resolveRef`
+  - Raw-tag suggestions must use the requesting editor's text; native hover uses the main prompt. Keep upstream subject/reference numbering and First/Last restrictions.
+- `latentsCheck`, `refreshLatentsSoon`, `refreshLatents`, and `buildUI.destroy`
+  - Disk recovery may record previously missing renders. Validate the project identity/signature and request sequence after awaits; cancel pending timers and ignore responses after destruction. Review recovery alongside project creation, Revert and render completion.
 - The version 1 `promptAutocomplete` capability
   - Attaches that controller to an external textarea without exposing mutable project state or duplicating CGlide's suggestion rules.
 - The version 1 `projectNavigation.clipSettings` catalog
@@ -681,7 +689,9 @@ Important regions:
 - `CSGlideCast.INPUT_TYPES()`
   - Any new graph inputs, such as `prompt_override`.
 - `RETURN_TYPES` and `RETURN_NAMES`
-  - New outputs must be appended to preserve existing workflow link indexes.
+  - New outputs must be appended to preserve existing workflow link indexes. Upstream v1.4.8 appends `save_latent` at index 12; Glide Video accepts optional `save_latent_in` without changing unwired workflows.
+- `_frame_planar` and `_load_audio`
+  - Preserve packed/planar channel handling and integer normalization in the PyAV fallback; verify stereo WAV sample counts and trims on CPU.
 - `CSGlideCast.build()`
   - Selects the prompt, tokenizes it, and constructs conditioning.
 - `IS_CHANGED()`

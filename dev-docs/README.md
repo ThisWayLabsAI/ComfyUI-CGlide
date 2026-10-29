@@ -4,6 +4,18 @@ This directory contains TWL-specific planning, research, decisions, and upstream
 
 These documents belong on `TWL-ComfyUI-CGlide-Dev`. They are not part of the upstream project and must not be included in branches used for upstream pull requests.
 
+## Current handoff - 2026-10-29: upstream v1.4.8 integration
+
+Upstream through `4a3d60b` (v1.4.8, 2026-10-26) is integrated locally. Core Dev merge: `dd3ee76`. The runtime candidate is `integration/twl-upstream-v1.4.8` at `1a9cd54`, checked out in `<Documents>\Projects\dev\CGlide\CGlide-Upstream-v148`. Its source and tests match Core Dev exactly; no Dev documentation was added by this runtime merge. Both branches include upstream v1.4.7 raw-tag autocomplete/hover previews and v1.4.8 latent controls, recovery, upscale guards and audio decoding fixes.
+
+The installed core remains `integration/twl-upstream-v1.4.6` at `5205959`. The installed companion and `CGlide-Dialogue-Dev` remain at `38b2b6d` with the existing uncommitted active-clip find/replace fix preserved. No companion source changes are needed for this integration. No installed checkout switch, restart, render, push or stable promotion was performed. Runtime activation is a separate next step, after checking both installed worktrees and the queue; v1.4.8 changes Python, so activation needs a full ComfyUI restart and frontend refresh. Existing workflows retain their sockets; optionally wire H3 Studio's appended `save_latent` output to Glide Video's `save_latent_in` to use the new full/tail/off control. Unwired workflows retain Glide Video's existing setting.
+
+The autocomplete conflict was resolved inside the existing shared controller, retaining the version 1 capability and authoritative edit callback. Native and workspace editors both offer raw reference/subject tags; subjects are read from the requesting editor. Native upstream hover previews remain available. Latent recovery now refuses stale responses after project replacement, newer recorded renders, superseding scans or node destruction; pending refresh/retry timers are canceled on destruction.
+
+Verification: **15 core JavaScript tests, 7 core Python CPU tests, 68 companion JavaScript tests and 7 mocked companion Python tests pass**. The new tests exercise raw-tag suggestions, stale/reordered latent scans, the appended output contract, upscale detection and real PyAV packed/planar decoding. A generated 48 kHz stereo WAV passed the forced PyAV fallback with exact channel/sample count, trim and volume; no user recording was used. Existing dialogue creation/Revert, saved 22/39-frame timing, render-loop continuation and resume tests pass. All core Python modules parse and both changed JS modules pass syntax checks. The fork-specific diff passes whitespace checks; upstream's README has inherited trailing whitespace.
+
+An isolated browser fixture loaded the real merged core and current companion modules, with mocked graph/API/media. It verified native/workspace raw-tag insertion, shot-marker suggestions, prompt synchronization, Escape behavior, active disabled-clip find/replace fallback, one Create clips launcher with both modes and the dialogue dialog, native subject-reference hover preview, full/tail/off serialization, and removal of autocomplete/hover/workspace UI on destruction. No fixture page errors occurred; the creator screenshot was visually inspected. This is not live ComfyUI activation or GPU-render validation. Audio preservation, lip sync, sample placement and generated-video quality retain the earlier validation limits. Temporary evidence is local under `%TEMP%\cglide-v148-check-20261029`.
+
 ## Local workspace relocation - 2026-10-24
 
 The development worktrees now live under `<Documents>\Projects\dev\CGlide`, where Documents is resolved with `[Environment]::GetFolderPath('MyDocuments')`. Read the workspace-level `AGENTS.md` there for the full directory map and startup checks.
@@ -14,7 +26,7 @@ The development worktrees now live under `<Documents>\Projects\dev\CGlide`, wher
 
 Installed core and companion checkouts remain in `ComfyUI/custom_nodes/`. Git registrations were updated, HEADs and refs preserved, and all 111 CPU/model tests passed before and after relocation. The migration report and evidence are beside these worktrees, outside Git. This is a location and verification update; it does not change the feature status or render-validation limits in the handoff below. Recheck current branches and dirty files before work.
 
-## Current handoff - 2026-10-22
+## Previous handoff - 2026-10-22
 
 ### ASR recovery and progress follow-up - 2026-10-22
 
