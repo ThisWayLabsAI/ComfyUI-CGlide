@@ -6,7 +6,11 @@ This document records the planned TWL customizations, the extension surfaces the
 
 It is an internal development document, not part of the proposed upstream issue. The initial upstream request should remain small and reviewable.
 
-## Current checkpoint - 2026-10-29
+## Current checkpoint - 2026-11-09
+
+Upstream through `3643338` (v1.4.9 plus November 7 fixes) is integrated on Core Dev (`7fa31bc`) and the separate runtime candidate `integration/twl-upstream-v1.4.9` (`ca5f798`, `CGlide-Upstream-v149`). 114 CPU/model checks and isolated browser checks passed; see the [current handoff](../README.md). Installed v1.4.6 checkouts remain active, with the pending companion find/replace fix preserved. The new clip-output/Assemble default requires saved-workflow review and a full restart at activation; no user graph was rewritten and real-project/GPU evaluation remains pending.
+
+## Previous checkpoint - 2026-10-29
 
 Upstream v1.4.8 (`4a3d60b`) is merged and tested on Core Dev (`dd3ee76`) and the separate runtime candidate `integration/twl-upstream-v1.4.8` (`1a9cd54`). The installed v1.4.6 branches remain active. See the [current handoff](../README.md) for exact CPU/browser verification, unchanged companion requirements, activation wiring, and remaining render-validation limits. Native and workspace autocomplete share upstream raw-tag suggestions through the existing capability; asynchronous latent recovery is guarded against stale projects and removed nodes. No stable promotion or installed restart was performed.
 
@@ -655,6 +659,8 @@ Important regions:
   - Own the shared native `@` and raw `<...>` suggestion controller used by both the main prompt and companion workspaces.
 - `subjectNums`, `subjectSource`, `rawItems`, and `resolveRef`
   - Raw-tag suggestions must use the requesting editor's text; native hover uses the main prompt. Keep upstream subject/reference numbering and First/Last restrictions.
+- `storeRecord`, `mergeStore`, `newestTakes`, `pickTake`, `pickUpTake`, and `assembleFilm`
+  - Shared render records use project names and clip IDs. Cache by project identity; preserve pin/timestamp semantics and reject stale canvas/take/project results after awaits. Assembly follows Render scope, excludes skipped clips, and uses saved overlap. A single-clip rerender reassembles its chain with clip output. Review these together with TWL Clear continues and render statistics.
 - `latentsCheck`, `refreshLatentsSoon`, `refreshLatents`, and `buildUI.destroy`
   - Disk recovery may record previously missing renders. Validate the project identity/signature and request sequence after awaits; cancel pending timers and ignore responses after destruction. Review recovery alongside project creation, Revert and render completion.
 - The version 1 `promptAutocomplete` capability
@@ -698,6 +704,14 @@ Important regions:
   - Cache invalidation currently follows `h3_data`.
 
 Prompt-node interoperability would touch this file. Prompt chips, reference copying, and import policies should not need to.
+
+### `csglide_join.py` and `csglide_assemble.py`
+
+Upstream v1.4.9 makes `output = clip` the default. Clip joins must preserve the same seam pixels/audio as cumulative-film joins, write trim metadata to the chain note, and retain locked-audio splicing. Assembly trims each predecessor from the next clip's metadata, handles legacy whole-film outputs, keeps silent clips aligned, and streams video through a CPU encoder. Keep the Join -> Video chain connection in example/saved-workflow review. CPU synthetic tests do not establish generated-video or long-chain production quality.
+
+### `csglide_regen.py`
+
+Optional Regenerate 2K Diffusers LoRA adapter. Synthetic tests validate fused QKV/SwiGLU row offsets and adapter-rank views only; actual model loading and GPU output remain unvalidated. Do not download large weights as part of integration checks.
 
 ### `csglide_seed.py`
 

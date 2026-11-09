@@ -4,7 +4,36 @@ This directory contains TWL-specific planning, research, decisions, and upstream
 
 These documents belong on `TWL-ComfyUI-CGlide-Dev`. They are not part of the upstream project and must not be included in branches used for upstream pull requests.
 
-## Current handoff - 2026-10-29: upstream v1.4.8 integration
+## Current handoff - 2026-11-09: upstream v1.4.9 integration
+
+Upstream through `3643338` (2026-11-07, v1.4.9 plus follow-up fixes) is integrated locally. Core Dev merge: `7fa31bc`. The runtime candidate is `integration/twl-upstream-v1.4.9` at `ca5f798`, checked out in `<Documents>\Projects\dev\CGlide\CGlide-Upstream-v149`. Its source and tests match Core Dev exactly; no Dev documentation was added by the runtime merge. The previous v1.4.8 worktree/branch remains available. Local core `main` is fast-forwarded to the fetched upstream tip; no remote branch was pushed.
+
+Installed core remains `integration/twl-upstream-v1.4.6` at `5205959`. Installed companion and `CGlide-Dialogue-Dev` remain at `38b2b6d`, with the pending active-clip find/replace fix unchanged. No companion source changes were required. No installed branch switch, ComfyUI restart, GPU job, model download, workflow edit or stable promotion was performed. The user's prior README edit remains unstaged.
+
+### Included and preserved
+
+- Upstream Assemble film, individual clip output, manual Takes selection/pinning, shared render records, portrait-aware upscale targets, Regenerate 2K LoRA support/example workflows, Paste prompts, panel-width and load fixes.
+- Upstream Render/Assemble scope box plus TWL Clear continues and duration statistics. Options have their own row to keep the compact panel readable. The upscale-pass toggle remains in upstream's Canvas area.
+- Existing dialogue creation/Revert, saved 22/39-frame timing, locked Timeline audio, workspace editing, raw-tag autocomplete, continuation cleanup and resumable rendering capabilities.
+- Stale latent scans cover IDs, canvas sizes, take timestamps and pins. Take discovery refuses a changed project/canvas/selection; shared-record caching follows the project object, and its focus listener is removed on node destruction. Assembly restores its button state after canceled discovery and ignores completed UI updates for removed/replaced projects.
+
+### Verification
+
+**114 automated checks passed:** 24 core JavaScript, 15 core Python CPU, 68 companion JavaScript, and 7 mocked companion Python tests. Coverage includes existing creation/Revert and render-loop behavior, single-clip chain reassembly, assembly scope and saved overlap, shared/pinned takes, stale discovery, upscale state persistence, output sockets, node-width protection, real PyAV WAV decoding and latent holds. All core Python modules parse, core JavaScript syntax and the fork-specific whitespace diff pass.
+
+Generated 64x64 clips passed actual CPU H.264 assembly encoding: ten expected frames, ordered segments and overlap trimming. Synthetic audio checks verify exact sample placement and silent padding. CPU tests compare clip output to the cumulative-film seam for all three seam modes. Synthetic LoRA tensors verify fused QKV/SwiGLU row offsets and zero-copy adapter-rank splitting. These tests do not load actual Regenerate weights or validate generated output.
+
+An isolated browser fixture used the real merged core/current companion with mocked graph/API/media. It verified the merged controls and enabled-clip duration, Assemble request payload and disabled-clip handling, native/workspace raw-tag insertion and synchronized editing, active disabled-clip find/replace fallback, both Create clips modes, portrait 1080p serialization as 1088x1920, manual take pinning/shared storage, and removal of popup/focus behavior after node destruction. No page errors occurred. Final controls screenshot was visually inspected. Temporary fixture/evidence is local under `%TEMP%\cglide-v149-check-20261109`.
+
+### Activation and validation limits
+
+Activate only after checking installed worktrees and the render queue. The candidate branch is checked out in its own worktree, so use normal linked-worktree coordination rather than forcing a checkout. Keep the installed companion's pending fix. Python changed: activation requires a full ComfyUI restart and frontend hard refresh.
+
+**Workflow behavior changed upstream:** Glide Join now defaults to `output = clip`, including older workflows with no saved value. A clip file holds only that clip; H3 Studio assembles the requested film after a multi-clip run or a one-clip chain rerender. To retain cumulative output for a manual/non-Studio workflow, explicitly choose `output = film`. Preserve the Glide Join chain -> Glide Video chain connection so assembly can read exact trim metadata. Review the updated upstream example workflows before migrating a saved project; this integration did not rewrite any user's graph.
+
+The v1.4.8 `save_latent` -> `save_latent_in` connection remains optional; unwired Glide Video keeps its own setting. Regenerate 2K is optional and its weights have not been downloaded or tested here. Live ComfyUI loading, real-project legacy migration, long-chain assembly, generated audio preservation/lip sync and actual GPU upscale output still require user evaluation. Earlier render-validation limits remain in force.
+
+## Previous handoff - 2026-10-29: upstream v1.4.8 integration
 
 Upstream through `4a3d60b` (v1.4.8, 2026-10-26) is integrated locally. Core Dev merge: `dd3ee76`. The runtime candidate is `integration/twl-upstream-v1.4.8` at `1a9cd54`, checked out in `<Documents>\Projects\dev\CGlide\CGlide-Upstream-v148`. Its source and tests match Core Dev exactly; no Dev documentation was added by this runtime merge. Both branches include upstream v1.4.7 raw-tag autocomplete/hover previews and v1.4.8 latent controls, recovery, upscale guards and audio decoding fixes.
 
