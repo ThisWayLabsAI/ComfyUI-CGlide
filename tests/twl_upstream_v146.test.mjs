@@ -24,17 +24,17 @@ test('workspace timeline timing validates the entire request before mutation',()
  st.mode='fl2va';assert.equal(h.referenceSlot('audio',0).token,null);assert.throws(()=>h.referenceSlot('video',0),/require/);
 });
 
-function harness({upscale=false}={}){
+function harness({upscale=false,clipOutput=false}={}){
  const shots=[0,1,2].map(i=>({id:'s'+i,name:'Clip '+i,link:i>0,state:base(),lastOut:{name:'old'+i+'.mkv',subfolder:'project'}}));
  const cleanup=part('  function clearContinuationState(','  function toggleLink(');
  const renderCode=part('  async function renderAll(','  function switchTo(i)');
- return new Function('shots','upscale',`
+ return new Function('shots','upscale','clipOutput',`
  let st=structuredClone(shots[0].state),run=null;const p={shots,idx:0},node={id:1,properties:{}};
  const storage=new Map(),sessionStorage={setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)};
  const window={__h3RunOwner:{}},app={graph:{getNodeById:()=>node}};
  const clone=v=>structuredClone(v),uid=()=>String(Math.random()),proj=()=>p;
  const stash=()=>{p.shots[p.idx].state=clone(st)},load=s=>{st=JSON.parse(s)};
- const render=()=>{},commit=()=>{},renderShots=()=>{},paintRun=()=>{},snapProject=()=>{},refreshLatentsSoon=()=>{};
+ const render=()=>{},commit=()=>{},renderShots=()=>{},paintRun=()=>{},snapProject=()=>{},refreshLatentsSoon=()=>{},storeRecord=()=>{},joinOutputsClips=()=>clipOutput; const assembled=[],assembleFilm=opts=>assembled.push(opts);
  const scopeRange=scope=>scope==='clip'?[p.idx]:[0,1,2];
  const upscaleOn=()=>upscale,presetSubsampled=()=>false,videoPresetName=()=>'',shotLabel=s=>s.name;
  const alerts=[],prepared=[],queued=[],waited=[];const alert=m=>alerts.push(m),confirm=()=>true;
@@ -48,8 +48,8 @@ function harness({upscale=false}={}){
  const videoFromHistory=entry=>({name:entry.id+'.mkv',subfolder:'project',type:'output'});
  ${cleanup}
  ${renderCode}
- return {p,node,queued,waited,prepared,alerts,storage,renderAll,runLoop,select:switchTo,edit:fn=>fn(st)};
- `)(shots,upscale);
+ return {p,node,queued,waited,prepared,alerts,storage,assembled,renderAll,runLoop,select:switchTo,edit:fn=>fn(st)};
+ `)(shots,upscale,clipOutput);
 }
 
 test('clear continues preserves manual references, rebuilds linked tails at the selected overlap, and completes the resumable loop',async()=>{
@@ -69,6 +69,14 @@ test('resuming an already queued clip waits for its existing prompt instead of a
 
 test('upscale pass does not clear the draft renders required to load full latents',async()=>{
  const h=harness({upscale:true});await h.renderAll('all',false,true);
- assert.equal(h.alerts.length,0);assert.equal(h.prepared.length,0);
+ assert.equal(h.alerts.length,0);assert.deepEqual(h.prepared,['new0.mkv','new1.mkv']);
  assert.equal(h.p.shots[0].lastOut.name,'old0.mkv');assert.equal(h.p.shots[0].lastUp.name,'new0.mkv');
+});
+
+test('clip-output runs assemble once at the end and reassemble a chain after one clip',async()=>{
+ for(const scope of ['all','clip']){
+ const h=harness({clipOutput:true});await h.renderAll(scope,false,true);
+ assert.equal(h.alerts.length,0);assert.equal(h.assembled.length,1);
+ assert.deepEqual(h.assembled[0],scope==='clip'?{auto:true,scope:'chain'}:{auto:true});
+ }
 });

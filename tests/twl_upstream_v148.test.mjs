@@ -36,7 +36,8 @@ test("First/Last raw suggestions contain only the available reference tags", () 
 function latentHarness() {
   return new Function("api", `
     let p = {name:"Film",shots:[{name:"One",state:{},lastOut:{name:"old.mkv"}}]};
-    let commits=0, paints=0, tlSig="";
+    let commits=0, paints=0, tlSig=""; const st={width:800,height:448};
+    const window={addEventListener:()=>{}}, localStorage={getItem:()=>null,setItem:()=>{}};
     const proj=()=>p, shotLabel=s=>s.name, commit=()=>commits++, paintTimeline=()=>paints++;
     ${part('  let latStatus =', '  const commit =')}
     return {refresh:refreshLatents, project:()=>p, replace:()=>{p={...p,shots:[]}},
@@ -62,7 +63,7 @@ test("latent recovery records a matching scan and paints its full latent status"
 });
 
 test("latent recovery ignores scans invalidated by project replacement, edits, or destruction", async () => {
-  for (const change of [h=>h.replace(),h=>h.project().shots[0].lastOut.name="new.mkv",h=>h.destroy()]) {
+  for (const change of [h=>h.replace(),h=>h.project().shots[0].lastOut.name="new.mkv",h=>h.project().shots[0].lastOut.pick=true,h=>h.project().shots[0].state.width=448,h=>h.destroy()]) {
     const {h,respond}=delayedScan(); const pending=h.refresh(); change(h);
     const before=JSON.stringify(h.project());respond("stale.mkv");await pending;
     assert.equal(JSON.stringify(h.project()),before);assert.deepEqual(h.counts(),{commits:0,paints:0});
