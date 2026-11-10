@@ -62,7 +62,7 @@ function assemblyHarness(){return new Function(`
  const proj=()=>p,stash=()=>{},upscaleOn=()=>false,run=null,uiDestroyed=false,node={properties:{}},shotsOpen=false;
  let asmBusy=false,asmNote=null;const requests=[],alerts=[];
  const newestTakes=async()=>[],renderShots=()=>{},songClipFrames=()=>192,songOverlap=()=>22,overlapFrames=()=>39;
- const shotLabel=s=>s.name,videoPresetName=()=>'fixture',glideVideoWidget=()=>undefined,fmtSecs=String,showInGlideVideo=()=>{};
+ const shotLabel=s=>s.name,videoPresetName=()=>'fixture',glideVideoWidget=()=>undefined,fmtSecs=String,showInGlideVideo=()=>{},glideBanner=()=>{};
  const alert=m=>alerts.push(m),api={fetchApi:async(path,opts)=>{requests.push(JSON.parse(opts.body));return{status:200,json:async()=>({name:'film.mkv',frames:362,seconds:15})}}};
  ${part('  function scopeRange(', '  /* One loop for every scope.')}
  ${part('  async function assembleFilm(', '  function videoPresetName(')}

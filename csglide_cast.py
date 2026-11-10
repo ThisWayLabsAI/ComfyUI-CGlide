@@ -15,6 +15,7 @@ import math
 import os
 import re
 import struct
+import time
 
 import numpy as np
 from collections import deque
@@ -1374,19 +1375,41 @@ try:
         project = re.sub(r"[^\w\- ]+", "_", str(data.get("project") or "film")).strip() or "film"
         preset = str(data.get("preset") or "")
         container = str(data.get("container") or "auto")
+        quality = str(data.get("quality") or "high")
         try:
             fps = float(data.get("fps") or FPS)
         except Exception:
             fps = float(FPS)
         prefix = "%s/%s_film%s" % (project, project, "_upscale" if data.get("upscale") else "")
 
+        # Progress for the Glide Video banner. send_sync is thread-safe (it
+        # hands the message to the server loop), so the worker thread can call
+        # it directly. Every message carries the job id, so a banner never
+        # mixes two runs.
+        job = "%x" % int(time.time() * 1000)
+        up = bool(data.get("upscale"))
+
+        def report(msg):
+            try:
+                _PromptServer.instance.send_sync(
+                    "cglide.assemble", dict(msg, id=job, upscale=up, project=project))
+            except Exception:
+                pass
+
+        report({"stage": "start", "clips": len(clips), "done": 0, "total": 0})
+
         def work():
-            return _asm.assemble(clips, preset, container=container, fps=fps, prefix=prefix)
+            return _asm.assemble(clips, preset, container=container, fps=fps, prefix=prefix,
+                                 report=report, quality=quality)
         try:
             res = await asyncio.get_running_loop().run_in_executor(None, work)
         except Exception as exc:
             print("[Assemble] failed: %s" % exc)
+            report({"stage": "error", "error": str(exc).split("\n")[0][:300]})
             return _web.json_response({"error": str(exc)}, status=500)
+        report({"stage": "done", "done": res.get("frames", 0), "total": res.get("frames", 0),
+                "seconds": res.get("seconds", 0), "name": res.get("name", ""),
+                "clips": len(res.get("segments") or [])})
         res = dict(res)
         res.pop("path", None)
         res["type"] = "output"
@@ -1443,6 +1466,74 @@ try:
         except Exception as exc:
             return _web.json_response({"error": str(exc)}, status=500)
         return _web.json_response({"takes": res})
+
+    @_PromptServer.instance.routes.post("/cglide/delete_take")
+    async def _delete_take(request):
+        """Delete one take of one project clip, and its latent sidecars, for
+        the Delete button in the Takes list. Body: {take: {name, subfolder,
+        type}, clip: <the same clip record /cglide/clip_takes gets>}.
+
+        Only files this clip's own takes list would show can go: a video
+        (.mkv .mp4 .mov .webm) in output/<project>/, named the way H3 Studio
+        names this clip's renders. Anything else - an image, another
+        project's file, an assembled film, a file in temp/ - is refused, even
+        when it sits inside output/. The take the clip uses now (current
+        draft, or the upscale the next clip joins onto) is refused too.
+        Read-write: this removes files."""
+        try:
+            data = await request.json()
+        except Exception:
+            return _web.json_response({"error": "body is not JSON"}, status=400)
+        if not isinstance(data, dict):
+            return _web.json_response({"error": "body is not JSON"}, status=400)
+        org = _clean_origin(data.get("take"))
+        c = data.get("clip")
+        if org is None or not isinstance(c, dict):
+            return _web.json_response({"error": "no such take"}, status=400)
+        if org["type"] != "output" or os.path.splitext(org["name"])[1].lower() not in _RENDER_EXT:
+            return _web.json_response({"error": "only a clip's own video renders can be deleted"},
+                                      status=403)
+
+        def in_use(rec):
+            return isinstance(rec, dict) and isinstance(rec.get("name"), str) \
+                and os.path.basename(rec["name"]) == org["name"]
+
+        def wipe():
+            look = dict(c)
+            look["up"] = None                       # upscales are takes too
+            sub = org["subfolder"].replace("\\", "/").strip("/")
+            mine = any(o["name"] == org["name"] and o["subfolder"].strip("/") == sub
+                       for o, _ in (_latest_for_clip(look) or []))
+            if not mine:
+                return "not a take of this clip"
+            if in_use(c.get("rec")) or in_use(c.get("up")):
+                return "this take is in use - pick another one first"
+            video = _render_path(org)
+            if video is None:
+                return None
+            # The video first: if it is locked (open in a player), nothing is
+            # lost - its latents stay with it.
+            os.remove(video)
+            removed = [video]
+            for ext in (LATENT_SIDECAR, FULL_SIDECAR):
+                side = _render_path(org, ext)
+                if side is not None:
+                    try:
+                        os.remove(side)
+                        removed.append(side)
+                    except OSError:
+                        pass
+            return removed
+
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(None, wipe)
+        except OSError as exc:
+            return _web.json_response({"error": str(exc)}, status=500)
+        if res is None:
+            return _web.json_response({"error": "take file not found"}, status=404)
+        if isinstance(res, str):
+            return _web.json_response({"error": res}, status=403)
+        return _web.json_response({"deleted": [os.path.basename(p) for p in res]})
 
     @_PromptServer.instance.routes.get("/cglide/pick_span")
     async def _pick_span(request):
