@@ -6,13 +6,19 @@ These documents belong on `TWL-ComfyUI-CGlide-Dev`. They are not part of the ups
 
 ## Current handoff - 2026-11-10: v1.5.0 installed and synchronized
 
-The user explicitly requested that the installed custom-node folders contain recent upstream plus TWL customizations for the next normal ComfyUI launch. Upstream advanced during this check, so v1.5.0 through `352fc9a` (2026-11-10) was integrated and tested before activation. Core Dev source merge: `cf80e5e`. Runtime candidate `integration/twl-upstream-v1.5.0` is `56f49b5` in `CGlide-Upstream-v150`.
+### Encoding compatibility follow-up - 2026-11-10
+
+The user's first regular-workflow run reached Glide Video but failed with `av1_nvenc: No capable devices found` on an RTX 3090. The upstream examples selected AV1 GPU encoding and stored an empty fallback widget value; the actual failed API prompt confirmed `fallback_on_failure: false`. This was an encoder/defaults issue, not a model-generation failure. Both examples now explicitly use `H.264 (compatible)`, `fallback_on_failure = true`, and `quality = high`. Dev workflow fix: `f876832`; installed core and `integration/twl-upstream-v1.5.0`: `1b99135`. Backend/companion code is unchanged. Current open workflows retain their own settings: change Glide Video node 149 to H.264 (compatible) and enable fallback; no restart is needed for those widget changes. We did not modify the open graph, queue work, restart ComfyUI, or delete real media.
+
+Verification: the real Glide Video function encoded four generated 64x64 frames to an H.264 High/yuv420p MP4 using the installed ffmpeg in a temporary directory. Corrected installed workflow JSONs parse and match Dev. Only the three encoding widget values changed in each example. Original 120-check and import verification remains the previous validation baseline; no GPU codec support was established by those CPU checks. Future hardware-specific defaults require an actual encode capability check, because `ffmpeg -encoders` reports compiled encoders rather than usable GPU capabilities.
+
+The user explicitly requested that the installed custom-node folders contain recent upstream plus TWL customizations for the next normal ComfyUI launch. Upstream advanced during this check, so v1.5.0 through `352fc9a` (2026-11-10) was integrated and tested before activation. Core Dev source merge: `cf80e5e`. Runtime candidate `integration/twl-upstream-v1.5.0` is now `1b99135` (initial source integration `56f49b5`) in `CGlide-Upstream-v150`.
 
 **Installed runtime is now active on disk:**
 
-- Core `ComfyUI/custom_nodes/ComfyUI-CGlide`: branch `runtime/twl-upstream-v1.5.0`, commit `56f49b5`. Source and tests match Core Dev; upstream `352fc9a` is included.
+- Core `ComfyUI/custom_nodes/ComfyUI-CGlide`: branch `runtime/twl-upstream-v1.5.0`, commit `1b99135` (source integration `56f49b5` plus corrected encoding defaults). Source and tests match Core Dev; upstream `352fc9a` is included.
 - Companion sibling `ComfyUI-CGlide-TWL`: branch `runtime/twl-upstream-v1.5.0`, commit `53044b1`. The existing active-clip find/replace fix is committed here. `CGlide-Dialogue-Dev` / `feature/timestamped-dialogue` was fast-forwarded to the same commit and is clean. Its identical former working edit was retained in a Git stash as an additional backup, not lost.
-- New examples are physically present in the installed core's `example_workflows`: `Minimax_h3_Studio.json` and `Minimax_h3_Studio_Regenerate_2K.json`. These are the latest upstream versions, including AV1/MP4 defaults and the Regenerate workflow denoise update.
+- New examples are physically present in the installed core's `example_workflows`: `Minimax_h3_Studio.json` and `Minimax_h3_Studio_Regenerate_2K.json`. These include the upstream Regenerate denoise update, with the local H.264/fallback compatibility correction described above.
 
 ComfyUI was confirmed stopped before activation and was left stopped. The normal existing launcher points at this installed ComfyUI tree. Launch normally, then hard-refresh the frontend with Ctrl+F5 to load the new scripts. No user graph/project was edited, no render/ASR/GPU job was queued, no model weights were downloaded, and no remote push or stable-branch promotion occurred. Only the two intended CGlide directories are installed; development worktrees were not added as duplicate custom nodes. Core's pre-existing untracked scratch file remains unchanged. The prior Dev README edit remains unstaged.
 
@@ -28,7 +34,7 @@ Pre-activation snapshots and preserved local files are outside Git in `<Document
 
 ### Workflow behavior and remaining limits
 
-Glide Join now defaults to `output = clip`; H3 Studio assembles the requested film after the run. Keep the Join chain -> Glide Video chain connection. For cumulative output in a manual/non-Studio workflow, explicitly choose `output = film`. The new encoding quality selector defaults to high; current examples use AV1 MP4. Upscale mode intentionally applies its project-wide 1080p/2x defaults when enabled; existing authored refine values are preserved on load. Regenerate 2K weights and GPU output remain optional and unvalidated here. Existing user projects were preserved; evaluate legacy workflow loading, original audio/lip sync and long-chain output normally after launch.
+Glide Join now defaults to `output = clip`; H3 Studio assembles the requested film after the run. Keep the Join chain -> Glide Video chain connection. For cumulative output in a manual/non-Studio workflow, explicitly choose `output = film`. The new encoding quality selector defaults to high; current installed examples use H.264 MP4 after the encoder compatibility correction. Upscale mode intentionally applies its project-wide 1080p/2x defaults when enabled; existing authored refine values are preserved on load. Regenerate 2K weights and GPU output remain optional and unvalidated here. Existing user projects were preserved; evaluate legacy workflow loading, original audio/lip sync and long-chain output normally after launch.
 
 ## Previous handoff - 2026-11-09: upstream v1.4.9 integration
 

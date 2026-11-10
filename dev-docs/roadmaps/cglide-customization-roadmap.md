@@ -8,7 +8,9 @@ It is an internal development document, not part of the proposed upstream issue.
 
 ## Current checkpoint - 2026-11-10
 
-User-authorized activation is complete on disk. Installed core and companion both use `runtime/twl-upstream-v1.5.0`: core `56f49b5` includes upstream `352fc9a` plus TWL features, companion `53044b1` includes the existing active-clip find/replace fix. Core Dev source is `cf80e5e`; the companion feature worktree matches its installed commit. 120 tests passed from the installed folders and CPU imports registered 13 core + 1 companion nodes / 17 routes. ComfyUI was stopped and remains stopped for the user's normal launch. New example workflows are installed. See the [current handoff](../README.md) for backups, branch locations, browser verification, clip-output behavior and remaining real-render limits. Older activation-pending checkpoints below are superseded.
+User-authorized activation is complete on disk. Installed core and companion both use `runtime/twl-upstream-v1.5.0`: core `1b99135` includes upstream `352fc9a`, TWL features and compatible example encoding defaults, companion `53044b1` includes the existing active-clip find/replace fix. Core Dev source is `cf80e5e`; the companion feature worktree matches its installed commit. 120 tests passed from the installed folders and CPU imports registered 13 core + 1 companion nodes / 17 routes. ComfyUI was stopped and remains stopped for the user's normal launch. New example workflows are installed. See the [current handoff](../README.md) for backups, branch locations, browser verification, clip-output behavior and remaining real-render limits. Older activation-pending checkpoints below are superseded.
+
+Encoding follow-up: the RTX 3090 cannot use AV1 NVENC, and the upstream example's empty fallback value disabled retries. Installed examples now use H.264 (compatible), fallback true and quality high; a real synthetic CPU encode passed. Current open graphs require the same widget changes. Backend fallback logic was not changed. See the current handoff.
 
 ## Previous checkpoint - 2026-11-09
 
