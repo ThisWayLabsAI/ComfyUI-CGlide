@@ -4,7 +4,33 @@ This directory contains TWL-specific planning, research, decisions, and upstream
 
 These documents belong on `TWL-ComfyUI-CGlide-Dev`. They are not part of the upstream project and must not be included in branches used for upstream pull requests.
 
-## Current handoff - 2026-11-09: upstream v1.4.9 integration
+## Current handoff - 2026-11-10: v1.5.0 installed and synchronized
+
+The user explicitly requested that the installed custom-node folders contain recent upstream plus TWL customizations for the next normal ComfyUI launch. Upstream advanced during this check, so v1.5.0 through `352fc9a` (2026-11-10) was integrated and tested before activation. Core Dev source merge: `cf80e5e`. Runtime candidate `integration/twl-upstream-v1.5.0` is `56f49b5` in `CGlide-Upstream-v150`.
+
+**Installed runtime is now active on disk:**
+
+- Core `ComfyUI/custom_nodes/ComfyUI-CGlide`: branch `runtime/twl-upstream-v1.5.0`, commit `56f49b5`. Source and tests match Core Dev; upstream `352fc9a` is included.
+- Companion sibling `ComfyUI-CGlide-TWL`: branch `runtime/twl-upstream-v1.5.0`, commit `53044b1`. The existing active-clip find/replace fix is committed here. `CGlide-Dialogue-Dev` / `feature/timestamped-dialogue` was fast-forwarded to the same commit and is clean. Its identical former working edit was retained in a Git stash as an additional backup, not lost.
+- New examples are physically present in the installed core's `example_workflows`: `Minimax_h3_Studio.json` and `Minimax_h3_Studio_Regenerate_2K.json`. These are the latest upstream versions, including AV1/MP4 defaults and the Regenerate workflow denoise update.
+
+ComfyUI was confirmed stopped before activation and was left stopped. The normal existing launcher points at this installed ComfyUI tree. Launch normally, then hard-refresh the frontend with Ctrl+F5 to load the new scripts. No user graph/project was edited, no render/ASR/GPU job was queued, no model weights were downloaded, and no remote push or stable-branch promotion occurred. Only the two intended CGlide directories are installed; development worktrees were not added as duplicate custom nodes. Core's pre-existing untracked scratch file remains unchanged. The prior Dev README edit remains unstaged.
+
+### Verification and safeguards
+
+All **120 automated checks pass from the actual installed folders**: 24 core JavaScript, 21 core Python CPU, 68 companion JavaScript and 7 companion Python adapter checks. Existing v1.4.9 assembly/overlap, locked-audio, latent, dialogue creation/Revert, state migration, shared/pinned take and stale-result tests remain covered. Six new checks validate quality levels, assembly progress callbacks and take-delete containment/refusal for current, unrelated, other-project, temp and traversal targets; deletion tests used temporary synthetic files only. No real media was deleted.
+
+Both actual installed packages import with ComfyUI's embedded Python in CPU mode using an in-memory route table, registering all **13 core nodes, 1 companion node and 17 routes**. Important input definitions, including the new quality selector, resolve. This check did not start a listening server or load inference models.
+
+An isolated browser fixture using real core/video/companion modules and a mocked queue verified live render progress through completion, assembly progress/ready banners, Clear continues, Prompt Workspace raw-tag insertion and synchronized edits, selected-clip find/replace, both creator modes/dialogue opening, saved refine preservation on load, upscale 1080p/2x defaults, quality display, numeric-to-quality migration, and destruction cleanup, with no page errors. The original CPU synthetic encode/seam/audio checks still pass. This does not establish real generated-video quality or live legacy-project rendering.
+
+Pre-activation snapshots and preserved local files are outside Git in `<Documents>\Projects\dev\CGlide\_activation-2026-11-10-rbi71yx8`. Prior installed branches `integration/twl-upstream-v1.4.6` and older tested candidates remain available for rollback. Temporary browser evidence is under `%TEMP%\cglide-runtime-sync-20261110`. Local core `main` mirrors upstream; no remote refs were changed.
+
+### Workflow behavior and remaining limits
+
+Glide Join now defaults to `output = clip`; H3 Studio assembles the requested film after the run. Keep the Join chain -> Glide Video chain connection. For cumulative output in a manual/non-Studio workflow, explicitly choose `output = film`. The new encoding quality selector defaults to high; current examples use AV1 MP4. Upscale mode intentionally applies its project-wide 1080p/2x defaults when enabled; existing authored refine values are preserved on load. Regenerate 2K weights and GPU output remain optional and unvalidated here. Existing user projects were preserved; evaluate legacy workflow loading, original audio/lip sync and long-chain output normally after launch.
+
+## Previous handoff - 2026-11-09: upstream v1.4.9 integration
 
 Upstream through `3643338` (2026-11-07, v1.4.9 plus follow-up fixes) is integrated locally. Core Dev merge: `7fa31bc`. The runtime candidate is `integration/twl-upstream-v1.4.9` at `ca5f798`, checked out in `<Documents>\Projects\dev\CGlide\CGlide-Upstream-v149`. Its source and tests match Core Dev exactly; no Dev documentation was added by the runtime merge. The previous v1.4.8 worktree/branch remains available. Local core `main` is fast-forwarded to the fetched upstream tip; no remote branch was pushed.
 

@@ -6,7 +6,11 @@ This document records the planned TWL customizations, the extension surfaces the
 
 It is an internal development document, not part of the proposed upstream issue. The initial upstream request should remain small and reviewable.
 
-## Current checkpoint - 2026-11-09
+## Current checkpoint - 2026-11-10
+
+User-authorized activation is complete on disk. Installed core and companion both use `runtime/twl-upstream-v1.5.0`: core `56f49b5` includes upstream `352fc9a` plus TWL features, companion `53044b1` includes the existing active-clip find/replace fix. Core Dev source is `cf80e5e`; the companion feature worktree matches its installed commit. 120 tests passed from the installed folders and CPU imports registered 13 core + 1 companion nodes / 17 routes. ComfyUI was stopped and remains stopped for the user's normal launch. New example workflows are installed. See the [current handoff](../README.md) for backups, branch locations, browser verification, clip-output behavior and remaining real-render limits. Older activation-pending checkpoints below are superseded.
+
+## Previous checkpoint - 2026-11-09
 
 Upstream through `3643338` (v1.4.9 plus November 7 fixes) is integrated on Core Dev (`7fa31bc`) and the separate runtime candidate `integration/twl-upstream-v1.4.9` (`ca5f798`, `CGlide-Upstream-v149`). 114 CPU/model checks and isolated browser checks passed; see the [current handoff](../README.md). Installed v1.4.6 checkouts remain active, with the pending companion find/replace fix preserved. The new clip-output/Assemble default requires saved-workflow review and a full restart at activation; no user graph was rewritten and real-project/GPU evaluation remains pending.
 
@@ -679,6 +683,8 @@ Important regions:
   - Project/clip file ingestion and media restoration.
 - `proj()`, `stash()`, `switchTo()`, and project mutation helpers
   - Authoritative browser project state and active-clip transitions.
+- `paintRun`, live progress event handlers, `glideBanner`, video assembly banners and quality controls
+  - v1.5.0 adds live queue/step/timing display. Preserve TWL cleanup metadata alongside upstream run fields and remove listeners/timers on destruction. Keep positional widget migrations and backend/frontend quality values aligned.
 - `renderAll()`, `queueOnce()`, and `waitForPrompt()`
   - Sequential project rendering and chaining.
 - The `app.registerExtension()` block
@@ -708,6 +714,10 @@ Prompt-node interoperability would touch this file. Prompt chips, reference copy
 ### `csglide_join.py` and `csglide_assemble.py`
 
 Upstream v1.4.9 makes `output = clip` the default. Clip joins must preserve the same seam pixels/audio as cumulative-film joins, write trim metadata to the chain note, and retain locked-audio splicing. Assembly trims each predecessor from the next clip's metadata, handles legacy whole-film outputs, keeps silent clips aligned, and streams video through a CPU encoder. Keep the Join -> Video chain connection in example/saved-workflow review. CPU synthetic tests do not establish generated-video or long-chain production quality.
+
+### v1.5.0 take deletion and quality/progress
+
+`csglide_cast.py` now exposes take deletion. Preserve output-path containment, clip naming, current-draft/upscale refusal, and sidecar handling; all automated deletion tests must target temporary synthetic files. `csglide_video_presets.py` owns quality levels, and `csglide_video.py` / `web/csglide_video.js` must preserve widget positions and legacy numeric quality migration. Assembly progress is observational and must not break encoding if a browser disconnects.
 
 ### `csglide_regen.py`
 
