@@ -36,7 +36,7 @@ function harness({upscale=false,clipOutput=false}={}){
  const stash=()=>{p.shots[p.idx].state=clone(st)},load=s=>{st=JSON.parse(s)};
  const render=()=>{},commit=()=>{},renderShots=()=>{},paintRun=()=>{},snapProject=()=>{},refreshLatentsSoon=()=>{},storeRecord=()=>{},joinOutputsClips=()=>clipOutput; const assembled=[],assembleFilm=opts=>assembled.push(opts);
  const scopeRange=scope=>scope==='clip'?[p.idx]:[0,1,2];
- const upscaleOn=()=>upscale,presetSubsampled=()=>false,videoPresetName=()=>'',shotLabel=s=>s.name;
+ const latentHoldOn=()=>true; const upscaleOn=()=>upscale,presetSubsampled=()=>false,videoPresetName=()=>'',shotLabel=s=>s.name;
  const alerts=[],prepared=[],queued=[],waited=[];const alert=m=>alerts.push(m),confirm=()=>true;
  const overlapFrames=()=>39,tailWindow=(dur,frames)=>({start:dur-frames/24,end:dur});
  const clearSlot=s=>{Object.keys(s).forEach(k=>delete s[k])};
