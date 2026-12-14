@@ -6,7 +6,15 @@ This document records the planned TWL customizations, the extension surfaces the
 
 It is an internal development document, not part of the proposed upstream issue. The initial upstream request should remain small and reviewable.
 
-## Current checkpoint - 2026-11-10
+## Current checkpoint - 2026-12-14
+
+Core Dev and runtime candidate `integration/twl-upstream-v1.5.5` (`82f38ee`) include upstream `a9e1afb` (v1.5.5 plus the December 12 workflow refresh). Their source, tests, and examples match. The installed core is still `1b99135`; the installed companion and dialogue feature branch both use `5dd0007`, which adds the Prompt Workspace clip-name filter.
+
+All four examples preserve the upstream graph changes and use H.264 (compatible), enabled fallback, and high quality on all Glide Video nodes. The RTX 3090 compatibility correction now covers the two de-rope examples as well. Upstream media path restrictions require external media to be moved under a configured ComfyUI input, output, or temp root before using it in affected nodes.
+
+Validation: 24 core JavaScript, 21 core CPU Python, 68 companion JavaScript, and 7 companion Python checks passed. A mocked graph check confirmed Assemble uses the active Glide Video settings when a muted or bypassed candidate comes first. CPU imports registered 13 core nodes, 1 companion node, and 17 routes. A temporary path check accepted relative and absolute filenames within output and refused a file outside the configured roots. Live saved-project loading and GPU rendering still need evaluation before activation or stable promotion.
+
+## Previous checkpoint - 2026-11-10
 
 User-authorized activation is complete on disk. Installed core and companion both use `runtime/twl-upstream-v1.5.0`: core `1b99135` includes upstream `352fc9a`, TWL features and compatible example encoding defaults, companion `53044b1` includes the existing active-clip find/replace fix. Core Dev source is `cf80e5e`; the companion feature worktree matches its installed commit. 120 tests passed from the installed folders and CPU imports registered 13 core + 1 companion nodes / 17 routes. ComfyUI was stopped and remains stopped for the user's normal launch. New example workflows are installed. See the [current handoff](../README.md) for backups, branch locations, browser verification, clip-output behavior and remaining real-render limits. Older activation-pending checkpoints below are superseded.
 
