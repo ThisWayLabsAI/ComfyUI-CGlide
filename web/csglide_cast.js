@@ -3,7 +3,7 @@ import { api } from "../../scripts/api.js";
 
 /* Printed once when the file loads: tells you at a glance, in the F12
  * console, which build the browser is actually running (cache or not). */
-const H3_STUDIO_UI_BUILD = "2026-11-10c - Assemble uses the Glide Video quality level";
+const H3_STUDIO_UI_BUILD = "2026-11-11b - Save and Load: dialog first, writes cannot hang, never silent (issue 44)";
 console.log(`[H3 Studio] UI build ${H3_STUDIO_UI_BUILD}`);
 
 /* =========================================================================
@@ -32,10 +32,50 @@ const NODE_ID = "CSGlideCastCS";
  */
 let pickerBusy = false;
 
-function pickerUnavailable(e) {
-  return !!e && (e.name === "NotAllowedError" ||
-                 e.name === "SecurityError" ||
-                 e.name === "InvalidStateError");
+/* Issue 44 (Windows 11): once the modern dialog has failed - refused, or
+ * thrown anything that is not the user pressing Cancel - it tends to keep
+ * failing for the rest of the session. So the first failure switches H3
+ * Studio to the classic routes until the page is reloaded: the browser's
+ * plain file chooser for Load, a download plus a message for Save. */
+let nativePickerBroken = false;
+
+function markPickerBroken(e, what) {
+  if (!nativePickerBroken) {
+    console.warn(`[H3 Studio] the ${what} dialog failed, using the classic file `
+               + "chooser and downloads for the rest of this session", e);
+  }
+  nativePickerBroken = true;
+}
+
+const canSavePicker = () => !!window.showSaveFilePicker && !nativePickerBroken;
+const canOpenPicker = () => !!window.showOpenFilePicker && !nativePickerBroken;
+
+/* A save that had to go to the downloads folder says so, every time: a save
+ * that lands somewhere you did not choose, without a word, reads as no save.
+ * The long explanation once per session, a one-liner after that. */
+let downloadNoticeShown = false;
+function downloadInstead(blob, suggested, what, reason) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = suggested;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  if (reason) {
+    /* the dialog worked but the write did not - say exactly what failed */
+    alert(`H3 Studio: ${reason}, so the ${what} was downloaded as \u201c${suggested}\u201d `
+        + "to your usual downloads folder instead.");
+  } else if (!downloadNoticeShown) {
+    downloadNoticeShown = true;
+    alert(`H3 Studio: the save dialog is not working in this browser session, so the ${what} `
+        + `was downloaded as \u201c${suggested}\u201d to your usual downloads folder.\n\n`
+        + "Until you reload the page, saves go there directly. To load it back, "
+        + "click Load and pick it from the downloads folder.");
+  } else {
+    alert(`H3 Studio: ${what} saved to your downloads folder as \u201c${suggested}\u201d.`);
+  }
 }
 
 async function withPicker(fn) {
@@ -51,6 +91,86 @@ async function withPicker(fn) {
     pickerBusy = false;
   }
 }
+/* -- writes and reads that cannot hang (issue 44) -----------------------
+ * Chrome writes to a temporary file and only moves it into place on
+ * close(), after a Safe Browsing / antivirus pass. With Defender's
+ * Controlled Folder Access or a slow scan that close() can sit there for
+ * good, and the toolbar was disabled for exactly as long as the wait. Every
+ * write now has a time budget; past it the file is downloaded instead and
+ * the toolbar comes back. */
+function withTimeout(promise, ms, what) {
+  let timer = 0;
+  const gate = new Promise((_, rej) => {
+    timer = setTimeout(() => {
+      const e = new Error(`${what} did not finish in ${Math.round(ms / 1000)}s`);
+      e.name = "TimeoutError";
+      rej(e);
+    }, ms);
+  });
+  return Promise.race([promise, gate]).finally(() => clearTimeout(timer));
+}
+
+/* 45s, plus time for the size at a slow 4 MB/s: a multi-GB pack on a hard
+ * disk is allowed to take minutes, a 40 kB preset is not. */
+const writeBudgetMs = (blob) => 45000 + Math.round((blob.size / (4 * 1048576)) * 1000);
+
+async function writeHandle(handle, blob) {
+  let w = null, dead = false;
+  const job = (async () => {
+    w = await handle.createWritable();
+    if (dead) { try { await w.abort(); } catch (_) {} return; }
+    await w.write(blob);
+    await w.close();
+  })();
+  try {
+    await withTimeout(job, writeBudgetMs(blob), `writing ${handle.name}`);
+  } catch (e) {
+    /* given up on: a write that wakes up later must not land a second copy
+       next to the download */
+    dead = true;
+    if (w) { try { Promise.resolve(w.abort()).catch(() => {}); } catch (_) {} }
+    throw e;
+  }
+}
+
+/* Asked while the click is still fresh. A handle that came from Load is
+ * read-only until the user agrees, and one from earlier can have lost its
+ * permission. */
+async function canWrite(handle) {
+  try {
+    if (!handle.queryPermission) return true;
+    if ((await handle.queryPermission({ mode: "readwrite" })) === "granted") return true;
+    return (await handle.requestPermission({ mode: "readwrite" })) === "granted";
+  } catch (e) {
+    return false;
+  }
+}
+
+const whyText = (e) => (e && (e.message || e.name)) ? String(e.message || e.name) : "unknown error";
+
+/* One read per picked file, shared by whoever needs it: Load looks inside
+ * the file to tell a clip from a project, then hands the SAME file to the
+ * loader, which used to read it all over again. One retry, because a file
+ * the antivirus is still holding fails with NotReadableError and is fine a
+ * moment later. */
+const fileBytesCache = new WeakMap();
+function fileBytes(file) {
+  let job = fileBytesCache.get(file);
+  if (!job) {
+    job = (async () => {
+      try { return await file.arrayBuffer(); }
+      catch (e) {
+        await new Promise((r) => setTimeout(r, 400));
+        return await file.arrayBuffer();
+      }
+    })();
+    fileBytesCache.set(file, job);
+    job.catch(() => fileBytesCache.delete(file));
+  }
+  return job;
+}
+const fileText = async (file) => new TextDecoder().decode(await fileBytes(file));
+
 const ASSET_SUBFOLDER = "cglide";
 const FPS = 24;
 const MAX_IMAGES = 9, MAX_VIDEOS = 3, MAX_AUDIOS = 3;
@@ -621,6 +741,13 @@ const CSS = `
 .gcast-cpal .tk button.upk.on { border-color:#FFA931; }
 .gcast-cpal .tk button.upk.on .dot { background:#FFA931; border-color:#FFA931; }
 .gcast-cpal .tk button.upk.on .lt.up { color:#FFA931; }
+/* a de-rope take (<clip>_derope): picked as the one the upscale pass starts
+   from, never as the draft. Dimmed until it is that one. */
+.gcast-cpal .tk button.derk:not(.on) { opacity:.6; }
+.gcast-cpal .tk button.derk:not(.on):hover { opacity:1; }
+.gcast-cpal .tk button.derk.on { border-color:#59d36a; }
+.gcast-cpal .tk button.derk.on .dot { background:#59d36a; border-color:#59d36a; }
+.gcast-cpal .tk .lt.der { width:auto; background:none; color:#59d36a; padding:0; text-align:left; }
 /* hover preview of a completed take: a floating panel beside the palette,
    muted + looping. Its own var block, like .gcast-cpal, because it is a
    body-level element outside the node and can't inherit the studio's. */
@@ -778,6 +905,18 @@ const CSS = `
 .gcast-upbanner .txt .b i { font-style:normal; font-size:8px; letter-spacing:.14em;
   text-transform:uppercase; opacity:.9; margin-top:2px; }
 @keyframes gcastUpStripes { to { background-position:28.284px 0; } }
+/* DE-ROPE MODE: the upscale banner's machinery, turned green. */
+.gcast-modebar.upmode.dermode { border-left-color:#59d36a;
+  background:linear-gradient(90deg, #12301a, #0b1f10 70%); }
+.gcast-modebar.dermode > .gcast-upbanner { filter:hue-rotate(80deg) saturate(1.1); }
+/* the Length card's de-rope line, under a hairline */
+.gcast-dersep { height:1px; margin:7px 0 6px; background:var(--h3-line); opacity:.8; }
+.gcast-derrow { display:flex; align-items:center; gap:8px; min-height:20px; }
+.gcast-label.der { color:#59d36a; white-space:nowrap; }
+.gcast-label.der.gcast-chk { display:inline-flex; align-items:center; gap:5px; cursor:pointer;
+  margin:0; font-size:inherit; }
+.gcast-derrow .gcast-read { flex:1 1 auto; min-width:0; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
 @keyframes gcastUpGlow { from { opacity:.75; } to { opacity:1; } }
 @keyframes gcastUpA { 0% { opacity:0; } 2% { opacity:.85; } 3% { opacity:.2; } 5%, 44% { opacity:1; }
   46% { opacity:.25; } 47% { opacity:.9; } 49%, 100% { opacity:0; } }
@@ -2038,15 +2177,40 @@ async function uploadFile(file) {
   return d.subfolder ? `${d.subfolder}/${d.name}` : d.name;
 }
 
+/* The classic file chooser. Issue 44: the input is now part of the page
+ * while its dialog is open (a detached one can be dropped before it reports
+ * the file), Cancel settles the promise instead of leaving it hanging, and
+ * the input is removed again either way.
+ *
+ * A browser opens this chooser only right after a click. When the click was
+ * already spent on a modern dialog that failed, it would silently do
+ * nothing - so say so instead and let the next click open it. */
 function pickFile(accept, multiple) {
   return new Promise((resolve) => {
+    const ua = navigator.userActivation;
+    if (ua && !ua.isActive) {
+      alert("H3 Studio: the file dialog could not open this time. Click the "
+          + "button again and the classic file chooser will open.");
+      resolve(multiple ? [] : null);
+      return;
+    }
     const inp = document.createElement("input");
     inp.type = "file"; inp.accept = accept;
     if (multiple) inp.multiple = true;
-    inp.onchange = () => {
-      const list = inp.files ? Array.from(inp.files) : [];
-      resolve(multiple ? list : (list[0] || null));
+    inp.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(inp);
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      inp.remove();
+      resolve(v);
     };
+    inp.addEventListener("change", () => {
+      const list = inp.files ? Array.from(inp.files) : [];
+      finish(multiple ? list : (list[0] || null));
+    });
+    inp.addEventListener("cancel", () => finish(multiple ? [] : null));
     inp.click();
   });
 }
@@ -2141,12 +2305,30 @@ function buildUI(node) {
     const useSlot = linked && c && c.file && c.upJoin > ((lastUp && lastUp.t) || 0);
     /* With the slot, its ORIGINAL render goes too: that is where the .h3latent
        the seam is held on lives. The copy in input/ is only the fallback. */
+    /* A de-roped take (lastDerope) newer than the draft is what gets
+       upscaled: de-rope is meant to sit between the draft and the upscale. */
+    const dr = sh.lastDerope;
+    const useDer = !!(dr && dr.name && (!sh.lastOut || (dr.t || 0) >= (sh.lastOut.t || 0)));
     return {
-      src: pickOf(sh.lastOut),
+      src: pickOf(useDer ? dr : sh.lastOut),
       prev: !linked ? null : useSlot ? pickOf(c.origin) : pickOf(lastUp),
       join: useSlot ? String(c.file) : "",
       overlap: linked ? songOverlap(p, p.idx) : 0,
     };
+  }
+
+  /* DE-ROPE PASS. The upscale pass's twin for a de-rope workflow (H3
+     Studio's latent -> Time Smear -> pass 2 -> Exact Recover, no first
+     sampler): the clip is built from the .h3full saved beside its draft, at
+     the draft's own size. Nothing to join onto. Its render goes out as
+     <clip>_derope and is not recorded as the clip's draft, so the draft
+     keeps pointing at the take that has the latent. */
+  const deropeOn = () => !!node.properties.gcast_derope && !upscaleOn();
+  function deropeMeta() {
+    if (!deropeOn()) return null;
+    const p = node.properties && node.properties.gcast_project;
+    if (!p || !Array.isArray(p.shots) || !(p.idx >= 0) || !p.shots[p.idx]) return { src: null };
+    return { src: pickOf(p.shots[p.idx].lastOut) };
   }
 
   /* SAVE LATENT, a project setting (settings wheel). Read straight from the
@@ -2154,6 +2336,12 @@ function buildUI(node) {
      and can still be in its temporal dead zone the first time commit runs.
      The upscale pass always saves the tail: the refined tail is what the next
      clip holds on, and the draft's .h3full is the one that matters. */
+  /* FREE VRAM BEFORE SAMPLING, a project setting. Read raw for the same
+     dead-zone reason as saveLatentMode. */
+  const freeVramOn = () => {
+    const s = node.properties && node.properties.gcast_settings;
+    return !!(s && s.freeVram);
+  };
   const saveLatentMode = () => {
     const s = node.properties && node.properties.gcast_settings;
     const v = s && s.saveLatent;
@@ -2225,7 +2413,7 @@ function buildUI(node) {
     p.shots.forEach((sh) => {
       const got = sh && sh.id && prj[sh.id];
       if (!got) return;
-      ["lastOut", "lastUp"].forEach((key) => {
+      ["lastOut", "lastUp", "lastDerope"].forEach((key) => {
         const r = got[key], cur = sh[key];
         if (!r || !r.name) return;
         if (cur && cur.name === r.name && (cur.subfolder || "") === (r.subfolder || "")) {
@@ -2240,7 +2428,7 @@ function buildUI(node) {
                     type: r.type === "temp" ? "temp" : "output", t: r.t || 0 };
         if (r.pick) sh[key].pick = true;
         changed = true;
-        console.log(`[H3 Studio] ${shotLabel(sh, p.shots.indexOf(sh))}: ${key === "lastUp" ? "upscale" : "render"} `
+        console.log(`[H3 Studio] ${shotLabel(sh, p.shots.indexOf(sh))}: ${key === "lastUp" ? "upscale" : key === "lastDerope" ? "de-rope" : "render"} `
                     + `picked up from another workflow \u2192 ${r.name}`);
       });
     });
@@ -2361,8 +2549,9 @@ function buildUI(node) {
       { clip: clipMeta(), song: songMeta(),
         /* node-level, like "+ look": Render all clears and refills CONTINUE
            FROM on every link, so a flag kept in the slot would not survive */
-        cont_latent: latentHoldOn(), upscale: upscaleMeta(),
-        save_latent: upscaleOn() ? "tail" : saveLatentMode() }));
+        cont_latent: latentHoldOn(), upscale: upscaleMeta(), derope: deropeMeta(),
+        save_latent: upscaleOn() ? "tail" : saveLatentMode(),
+        free_vram: freeVramOn() }));
     node.setDirtyCanvas(true, true);
   };
 
@@ -2608,6 +2797,7 @@ function buildUI(node) {
   upLabel.onpointerdown = (e) => e.stopPropagation();
   cbUp.onchange = () => {
     node.properties.gcast_upscale = cbUp.checked;
+    if (cbUp.checked) node.properties.gcast_derope = false;   /* one pass mode at a time */
     /* Ticking it on starts from the usual upscale setup: 1080p if no size is
        set yet, and refine 2x (or the factor last picked in upscale mode). */
     if (cbUp.checked) {
@@ -2665,6 +2855,27 @@ function buildUI(node) {
   lenCtl.append(selLen.el, inLen);
   const lenNote = el("div", "gcast-read");
   cLen.append(lenCtl, lenNote);
+  /* DE-ROPE tick, under a hairline: ticked, Render builds each clip from the
+     full latent saved with its draft, for a de-rope workflow. Green, the
+     upscale tick's twin - and the two exclude each other. */
+  const derLabel = el("label", "gcast-chk gcast-label der");
+  const cbDer = el("input"); cbDer.type = "checkbox";
+  derLabel.append(cbDer, el("span", null, "De-rope"));
+  derLabel.title = "De-rope pass, for a de-rope workflow (H3 Studio's latent \u2192 Time Smear "
+    + "\u2192 pass 2 \u2192 Exact Recover, no first sampler). Ticked, each clip is built from the "
+    + "full latent saved with its draft (save_latent = full), at the draft size. The render is "
+    + "saved as <clip>_derope; the draft is left untouched.";
+  derLabel.onpointerdown = (e) => e.stopPropagation();
+  const derNote = el("div", "gcast-read");
+  cbDer.onchange = () => {
+    node.properties.gcast_derope = cbDer.checked;
+    if (cbDer.checked) node.properties.gcast_upscale = false;  /* one pass mode at a time */
+    render(); commit();
+    tlSig = ""; paintTimeline();
+  };
+  const derRow = el("div", "gcast-derrow");
+  derRow.append(derLabel, derNote);
+  cLen.append(el("div", "gcast-dersep"), derRow);
 
   const cRef = el("div", "gcast-card");
   cRef.append(el("div", "gcast-label", "Reference size"));
@@ -4725,13 +4936,30 @@ function buildUI(node) {
 
   function paintUpBanner() {
     const on = upscaleOn();
+    const der = deropeOn();
     cbUp.checked = on;
+    cbDer.checked = der;
     upLabel.classList.toggle("on", on);
     /* not mid-run: switching modes under a running Render would mix them */
-    try { cbUp.disabled = !!run; } catch (e) { cbUp.disabled = false; }
-    modeBar.classList.toggle("upmode", on);
+    try { cbUp.disabled = cbDer.disabled = !!run; } catch (e) { cbUp.disabled = cbDer.disabled = false; }
+    modeBar.classList.toggle("upmode", on || der);
+    modeBar.classList.toggle("dermode", der);
+    {
+      const b = upBanner.querySelector(".b");
+      if (b) b.innerHTML = der ? "<b>DE-ROPE MODE</b><i>re-times saved .h3full latents</i>"
+                               : "<b>UPSCALE MODE</b><i>refines saved .h3full latents</i>";
+    }
+    {
+      const p = node.properties && node.properties.gcast_project;
+      const sh = p && Array.isArray(p.shots) && p.idx >= 0 ? p.shots[p.idx] : null;
+      derNote.textContent = !der ? "re-time the saved latent"
+        : sh && sh.lastOut ? sh.lastOut.name : "no draft recorded";
+      derNote.title = derNote.textContent;
+    }
     modeBar.title = on ? "Upscale pass is ON: Render rebuilds each clip from its saved .h3full "
-      + "latent instead of generating. Untick \"Upscale to\" in the Canvas card for drafts." : "";
+      + "latent instead of generating. Untick \"Upscale to\" in the Canvas card for drafts."
+      : der ? "De-rope pass is ON: Render hands each clip's saved .h3full latent to the de-rope "
+      + "nodes instead of generating. Untick \"De-rope\" in the Length card for drafts." : "";
   }
 
   function renderInner() {
@@ -5716,39 +5944,51 @@ function buildUI(node) {
 
   /* -- OS dialogs, with a download fallback where the API is missing -- */
 
-  async function writeOut(blob, suggested, pack) {
-    if (window.showSaveFilePicker) {
+  /* `make` builds the blob and is only called AFTER the dialog: packing
+   * fetches every piece of media, and a dialog asked for after that has
+   * lost the click it needs (issue 44). Nothing is disabled while the
+   * dialog is open, so a dialog that never answers cannot take the toolbar
+   * with it. */
+  async function writeOut(make, suggested, pack, label) {
+    let handle = null;
+    if (canSavePicker()) {
       try {
-        const handle = await withPicker(() => window.showSaveFilePicker({
+        handle = await withPicker(() => window.showSaveFilePicker({
           suggestedName: suggested,
           types: [pack
             ? { description: "H3 Studio pack", accept: { "application/zip": [".h3pack"] } }
             : { description: "H3 Studio preset", accept: { "application/json": [".json"] } }],
         }));
-        const w = await handle.createWritable();
-        await w.write(blob);
-        await w.close();
+      } catch (e) {
+        if (e && e.name === "AbortError") return false;
+        markPickerBroken(e, "save");
+      }
+    }
+    busy(label);
+    const blob = await make();
+    const what = pack ? "clip pack" : "clip";
+    if (handle) {
+      try {
+        await writeHandle(handle, blob);
         fileHandle = handle; fileIsPack = pack; fileLabel = handle.name;
         return true;
       } catch (e) {
-        if (e && e.name === "AbortError") return false;
-        console.warn("[H3 Studio] save picker failed, downloading instead", e);
+        console.warn("[H3 Studio] could not write " + handle.name + ", downloading instead", e);
+        downloadInstead(blob, suggested, what,
+                        `could not write \u201c${handle.name}\u201d (${whyText(e)})`);
+        fileHandle = null; fileIsPack = pack; fileLabel = suggested;
+        return true;
       }
     }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = suggested;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    downloadInstead(blob, suggested, what);
     fileHandle = null; fileIsPack = pack; fileLabel = suggested;
     return true;
   }
 
   async function saveAs(pack) {
-    busy(pack ? "packing\u2026" : "saving\u2026");
     try {
-      const blob = pack ? await buildPack() : plainBlob();
-      await writeOut(blob, defaultName(pack), pack);
+      await writeOut(() => (pack ? buildPack() : plainBlob()), defaultName(pack), pack,
+                     pack ? "packing\u2026" : "saving\u2026");
     } catch (e) {
       alert("H3 Studio: could not save \u2014 " + e);
     } finally { busy(null); }
@@ -5756,12 +5996,21 @@ function buildUI(node) {
 
   async function saveOver() {
     if (!fileHandle) return saveAs(fileIsPack);
+    const handle = fileHandle;
+    /* before anything slow, while the click still counts */
+    if (!(await canWrite(handle))) { fileHandle = null; return saveAs(fileIsPack); }
     busy(fileIsPack ? "packing\u2026" : "saving\u2026");
     try {
       const blob = fileIsPack ? await buildPack() : plainBlob();
-      const w = await fileHandle.createWritable();
-      await w.write(blob);
-      await w.close();
+      try {
+        await writeHandle(handle, blob);
+      } catch (e) {
+        console.warn("[H3 Studio] could not write back over " + handle.name + ", downloading instead", e);
+        const name = fileLabel || defaultName(fileIsPack);
+        downloadInstead(blob, name, "clip",
+                        `could not write back over \u201c${handle.name}\u201d (${whyText(e)})`);
+        fileHandle = null;
+      }
     } catch (e) {
       alert("H3 Studio: could not save \u2014 " + e);
     } finally { busy(null); }
@@ -5783,10 +6032,10 @@ function buildUI(node) {
   async function sniffKind(file) {
     try {
       if (/\.(zip|h3projpack|h3pack)$/i.test(file.name)) {
-        const map = await zipRead(await file.arrayBuffer());
+        const map = await zipRead(await fileBytes(file));
         return map.has("project.json") ? "project" : "clip";
       }
-      const d = JSON.parse(await file.text());
+      const d = JSON.parse(await fileText(file));
       if (Array.isArray(d.shots)) return "project";
       if (d.meta && /project/i.test(String(d.meta.app || ""))) return "project";
       return "clip";
@@ -5801,12 +6050,22 @@ function buildUI(node) {
   async function smartLoad() {
     const picked = await pickFileForOpen();
     if (!picked) return;
+    /* Read the file from disk ONCE, then hand both the sniff and the loader
+     * the in-memory copy (issue 44: the second read was suspected of
+     * tripping Windows file monitoring). It also guards against the file
+     * changing between the two reads. */
+    try {
+      await fileBytes(picked.file);
+    } catch (e) {
+      alert("H3 Studio: could not read " + picked.file.name + " \u2014 " + e);
+      return;
+    }
     const kind = await sniffKind(picked.file);
     return kind === "project" ? openProject(picked) : doLoad(picked);
   }
 
   async function pickFileForOpen() {
-    if (window.showOpenFilePicker) {
+    if (canOpenPicker()) {
       try {
         const [h] = await withPicker(() => window.showOpenFilePicker({
           types: [{ description: "H3 Studio preset or pack",
@@ -5816,6 +6075,7 @@ function buildUI(node) {
         return { file: f, handle: h };
       } catch (e) {
         if (e && e.name === "AbortError") return null;
+        markPickerBroken(e, "open");
       }
     }
     const f = await pickFile(".json,.h3pack,.h3projpack,.zip");
@@ -5828,10 +6088,10 @@ function buildUI(node) {
   async function stateFromFile(file) {
     const isPack = /\.(h3pack|zip)$/i.test(file.name);
     if (!isPack) {
-      const parsed = JSON.parse(await file.text());
+      const parsed = JSON.parse(await fileText(file));
       return { state: parsed.state || parsed, isPack: false };
     }
-    const map = await zipRead(await file.arrayBuffer());
+    const map = await zipRead(await fileBytes(file));
     const raw = map.get("state.json");
     if (!raw) throw new Error("pack has no state.json");
     const state = JSON.parse(new TextDecoder().decode(raw));
@@ -5863,7 +6123,7 @@ function buildUI(node) {
   /* Same dialog, several files at once - importing a finished film one shot
    * at a time was the tedious part. */
   async function pickFilesForOpen() {
-    if (window.showOpenFilePicker) {
+    if (canOpenPicker()) {
       try {
         const hs = await withPicker(() => window.showOpenFilePicker({
           multiple: true,
@@ -5875,6 +6135,7 @@ function buildUI(node) {
         return out;
       } catch (e) {
         if (e && e.name === "AbortError") return [];
+        markPickerBroken(e, "open");
       }
     }
     return (await pickFile(".json,.h3pack,.h3projpack,.zip", true)) || [];
@@ -7206,6 +7467,8 @@ function buildUI(node) {
         ? { name: String(sh.lastOut.name), subfolder: String(sh.lastOut.subfolder || ""),
             type: sh.lastOut.type === "temp" ? "temp" : "output" } : null,
       up: (sh.lastUp && sh.lastUp.name) ? { name: String(sh.lastUp.name) } : null,
+      /* the de-rope take in use: listed like any take, never deletable while in use */
+      der: (sh.lastDerope && sh.lastDerope.name) ? { name: String(sh.lastDerope.name) } : null,
       /* bigger than this and tail only = an older upscale pass */
       width: Number(((i === p.idx) ? st : sh.state || {}).width) || 0,
       height: Number(((i === p.idx) ? st : sh.state || {}).height) || 0,
@@ -7235,6 +7498,7 @@ function buildUI(node) {
     }
     const cur = sh.lastOut && sh.lastOut.name;
     const curUp = sh.lastUp && sh.lastUp.name;
+    const curDer = sh.lastDerope && sh.lastDerope.name;
     /* Renders with no latent beside them cannot be upscaled or held, and test
        runs pile them up. Hidden unless Settings says otherwise; the current
        take always shows, whatever it is. */
@@ -7242,27 +7506,32 @@ function buildUI(node) {
     let hidden = 0;
     takes.forEach((t, k) => {
       t.clip = clip;                        // for Delete: the server re-checks against it
-      if (!showAll && !t.full && !t.tail && !t.upscale && t.name !== cur) { hidden++; return; }
+      if (!showAll && !t.full && !t.tail && !t.upscale && !t.derope && t.name !== cur) { hidden++; return; }
       const b = el("button", null);
       b.type = "button";
-      const on = t.upscale ? t.name === curUp : t.name === cur;
+      const on = t.upscale ? t.name === curUp : t.derope ? t.name === curDer : t.name === cur;
       if (on) b.classList.add("on");
       b.append(el("span", "dot"));
       b.append(el("span", "res", t.w ? `${t.w}\u00d7${t.h}` : "\u2014"));
-      b.append(el("span", "lt " + (t.upscale ? "up" : t.full ? "full" : t.tail ? "tail" : "none"),
-                  t.upscale ? (on ? "upscale \u00b7 joined" : "upscale") : t.full ? "full" : t.tail ? "tail" : "no latent"));
+      b.append(el("span", "lt " + (t.upscale ? "up" : t.derope ? "der" : t.full ? "full" : t.tail ? "tail" : "none"),
+                  t.upscale ? (on ? "upscale \u00b7 joined" : "upscale")
+                  : t.derope ? (on ? "de-rope \u00b7 in use" : "de-rope")
+                  : t.full ? "full" : t.tail ? "tail" : "no latent"));
       b.append(el("span", "when", takeWhen(t.mtime)));
       b.title = (t.subfolder ? t.subfolder + "/" : "") + t.name
         + (t.upscale ? "\nAn upscale of this clip. The next linked clip's upscale pass joins onto the one marked joined."
+           : t.derope ? "\nA de-rope pass of this clip. The upscale pass starts from the one in use when it is newer than the draft."
            : t.full ? "\nFull latent: can be upscaled."
            : t.tail ? "\nTail only: latent hold works, it can't be upscaled."
            : "\nNo latent saved beside it.")
-        + (on ? (t.upscale ? "\nJoined onto by the next clip." : "\nCurrent take.")
-              : (t.upscale ? "\nClick to make the next clip join onto this upscale." : "\nClick to use this take."));
+        + (on ? (t.upscale ? "\nJoined onto by the next clip." : t.derope ? "\nThe de-rope in use." : "\nCurrent take.")
+              : (t.upscale ? "\nClick to make the next clip join onto this upscale."
+                 : t.derope ? "\nClick to use this de-rope for the upscale pass." : "\nClick to use this take."));
       if (t.upscale) b.classList.add("upk");
+      if (t.derope) b.classList.add("derk");
       b.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       b.addEventListener("pointerenter", () => queueTakePreview(b, t,
-        () => { if (t.upscale) pickUpTake(i, t); else pickTake(i, t, k === 0); },
+        () => { if (t.upscale) pickUpTake(i, t); else if (t.derope) pickDerTake(i, t); else pickTake(i, t, k === 0); },
         () => { if (cpMenu === menu) void loadTakes(i, box, menu, x, y); },
         !on));
       b.addEventListener("pointerleave", () => {
@@ -7273,6 +7542,7 @@ function buildUI(node) {
         ev.preventDefault(); ev.stopPropagation();
         closeClipPalette();
         if (t.upscale) pickUpTake(i, t);
+        else if (t.derope) pickDerTake(i, t);
         else pickTake(i, t, k === 0);
       });
       box.append(b);
@@ -7295,6 +7565,25 @@ function buildUI(node) {
     storeRecord(p, sh, "lastOut", sh.lastOut);
     console.log(`[H3 Studio] ${shotLabel(sh, i)}: take picked \u2192 ${t.name}`
                 + (t.w ? ` (${t.w}\u00d7${t.h}, ${t.full ? "full" : t.tail ? "tail" : "no"} latent)` : "")
+                + (was && was !== t.name ? ` (was ${was})` : ""));
+    commit();
+    latSig = null;
+    refreshLatentsSoon();
+    tlSig = "";
+    paintTimeline();
+  }
+
+  /* The de-rope take the upscale pass starts from (lastDerope). Stamped now,
+     so it is newer than the draft and the upscale pass takes it; picking a
+     draft take afterwards stamps the draft newer and wins it back. */
+  function pickDerTake(i, t) {
+    const p = proj(), sh = p.shots[i];
+    if (!sh) return;
+    const was = sh.lastDerope && sh.lastDerope.name;
+    sh.lastDerope = { name: t.name, subfolder: t.subfolder || "",
+                      type: t.type === "temp" ? "temp" : "output", t: Date.now(), pick: true };
+    storeRecord(p, sh, "lastDerope", sh.lastDerope);
+    console.log(`[H3 Studio] ${shotLabel(sh, i)}: de-rope take picked \u2192 ${t.name}`
                 + (was && was !== t.name ? ` (was ${was})` : ""));
     commit();
     latSig = null;
@@ -7396,9 +7685,20 @@ function buildUI(node) {
   /* ---------------------------------------------------------- Assemble film */
   let asmBusy = false;
   let asmNote = null;             /* {text, title, err} under the Render row */
+  /* The Glide Video node Assemble follows (fps, preset, container, quality,
+     banner, player). A muted (mode 2) or bypassed (mode 4) one is skipped:
+     its widgets are leftovers, and its fps would set the film's rate and the
+     length of every cut of sound (issue #48). Falls back to any Glide Video
+     only when none is active. */
+  function glideVideoNode() {
+    try {
+      const all = (app.graph?.nodes || []).filter((x) => x.type === "CSGlideVideoCS");
+      return all.find((x) => !x.mode) || all[0] || null;
+    } catch (e) { return null; }
+  }
   function glideVideoWidget(name) {
     try {
-      const n = (app.graph?.nodes || []).find((x) => x.type === "CSGlideVideoCS");
+      const n = glideVideoNode();
       const w = n && (n.widgets || []).find((x) => x.name === name);
       return w ? w.value : undefined;
     } catch (e) { return undefined; }
@@ -7420,14 +7720,14 @@ function buildUI(node) {
      server side is older than the page. */
   function glideBanner(msg) {
     try {
-      const n = (app.graph?.nodes || []).find((x) => x.type === "CSGlideVideoCS");
+      const n = glideVideoNode();
       n?._glideVideo?.assembling?.(msg);
     } catch (e) { /* the banner is decoration: never break Assemble */ }
   }
 
   function showInGlideVideo(entry) {
     try {
-      const n = (app.graph?.nodes || []).find((x) => x.type === "CSGlideVideoCS");
+      const n = glideVideoNode();
       if (!n || !entry) return false;
       const msg = { glide_video: [entry] };
       if (app.nodeOutputs) app.nodeOutputs[n.id] = msg;
@@ -7573,7 +7873,8 @@ function buildUI(node) {
       if (uiDestroyed || proj() !== p) return;
       const where = (d.subfolder ? d.subfolder + "/" : "") + d.name;
       asmNote = { text: `film \u2192 ${where} \u00b7 ${d.frames} frames \u00b7 ${fmtSecs(d.seconds)}`
-                      + (found.length ? ` \u00b7 ${found.length} newer take${found.length === 1 ? "" : "s"} used` : ""),
+                      + (found.length ? ` \u00b7 ${found.length} newer take${found.length === 1 ? "" : "s"} used` : "")
+                      + (d.fps_warning ? ` \u00b7 \u26a0 ${d.fps_warning}` : ""),
                   title: (d.segments || []).map((g) => `${g.file}: ${g.keep} of ${g.of} frames`).join("\n") };
       console.log(`[H3 Studio] Assemble film \u2192 ${where} (${d.frames} frames)`);
       showInGlideVideo(d.ui);
@@ -7600,7 +7901,7 @@ function buildUI(node) {
 
   function videoPresetName() {
     try {
-      const n = (app.graph?.nodes || []).find((x) => x.type === "CSGlideVideoCS");
+      const n = glideVideoNode();
       const w = n && (n.widgets || []).find((x) => x.name === "preset");
       return w ? String(w.value || "") : "";
     } catch (e) { return ""; }
@@ -7756,8 +8057,10 @@ function buildUI(node) {
     }
     const raw = mine && mine.inputs && mine.inputs.h3_data;
     if (typeof raw !== "string") return;
-    let clip = null, isUp = false;
-    try { const d = JSON.parse(raw); clip = d.clip; isUp = !!d.upscale; } catch (e) { return; }
+    let clip = null, isUp = false, isDer = false;
+    try {
+      const d = JSON.parse(raw); clip = d.clip; isUp = !!d.upscale; isDer = !!d.derope;
+    } catch (e) { return; }
     if (!clip || !(clip.index >= 1)) return;
     const p = proj();
     const sh = p.shots[clip.index - 1];
@@ -7766,7 +8069,8 @@ function buildUI(node) {
     if (clip.count && clip.count !== p.shots.length) return;
     const out = videoFromHistory(entry);
     if (!out) return;
-    const key = isUp ? "lastUp" : "lastOut";
+    /* a de-rope is recorded apart: the draft keeps the take it was made from */
+    const key = isUp ? "lastUp" : isDer ? "lastDerope" : "lastOut";
     const was = sh[key] && sh[key].name;
     sh[key] = { name: out.name, subfolder: out.subfolder || "", type: out.type || "output",
                 t: Date.now() };
@@ -7774,7 +8078,7 @@ function buildUI(node) {
     refreshLatentsSoon();
     if (was !== out.name) {
       console.log(`[H3 Studio] ${shotLabel(sh, clip.index - 1)} `
-                + `${isUp ? "upscaled" : "rendered"} \u2192 ${out.name}`
+                + `${isUp ? "upscaled" : isDer ? "de-roped" : "rendered"} \u2192 ${out.name}`
                 + (was ? ` (was ${was})` : ""));
     }
     commit();
@@ -7906,7 +8210,7 @@ function buildUI(node) {
 
     q(".ttl").textContent = run.cancel ? "Stopping after this clip" : "Rendering the project";
     const tag = q(".tag");
-    tag.textContent = run.upscale ? "upscale" : "draft";
+    tag.textContent = run.upscale ? "upscale" : run.derope ? "de-rope" : "draft";
     tag.classList.toggle("up", !!run.upscale);
     q(".msg").textContent = `${name} — ${run.k + 1} of ${run.total}`;
     q(".msg").title = name;
@@ -8038,6 +8342,25 @@ function buildUI(node) {
     const queue = scope === "clip" ? range.slice() : range.filter((i) => !p.shots[i].off);
     if (!queue.length) {
       alert("H3 Studio: every clip in that range is skipped.");
+      return;
+    }
+
+    if (deropeOn()) {
+      /* De-rope pass: every clip needs its draft (whose .h3full is loaded);
+         nothing joins, nothing is recorded as a draft. */
+      const noDraftD = queue.filter((i) => !p.shots[i].lastOut);
+      if (noDraftD.length) {
+        alert("H3 Studio de-rope pass: these clips have no draft render recorded, "
+              + "so there is no latent to de-rope:\n\n"
+              + noDraftD.map((i) => shotLabel(p.shots[i], i)).join(", ")
+              + "\n\nRender their drafts first (save_latent = full), or narrow the scope.");
+        return;
+      }
+      await runLoop({
+        v: 1, id: uid(), t: Date.now(), scope, look: false, links: 0, queue, derope: true,
+        skipped: range.length - queue.length, startIdx: p.idx,
+        k: 0, promptId: null, made: [],
+      }, false);
       return;
     }
 
@@ -8237,7 +8560,7 @@ function buildUI(node) {
             look: state.look, links: state.links || 0, cleared: state.cleared || 0,
             note: resumed ? "picking the run back up\u2026" : "", made: (state.made || []).slice(),
             /* for the panel only: queue, timings, live sampler progress */
-            queue: queue.slice(), upscale: !!state.upscale, t0: Date.now(), clipT0: Date.now(),
+            queue: queue.slice(), upscale: !!state.upscale, derope: !!state.derope, t0: Date.now(), clipT0: Date.now(),
             durs: [], promptId: state.promptId || null, step: null, nodeName: "",
             started: false, ahead: null };
     paintRun();
@@ -8292,6 +8615,9 @@ function buildUI(node) {
               }
               render(); commit(); stash();
             }
+          } else if (state.derope) {
+            /* De-rope: the take already holds its join - CONTINUE FROM and the
+               seam reference are left exactly as they are. */
           } else if (linked && from) {
             run.note = "taking the tail of " + shotLabel(pred, i - 1) + "\u2026"; paintRun();
             await raceCancel(adoptInto(st.cont, from, {
@@ -8363,9 +8689,12 @@ function buildUI(node) {
         }
         /* Recorded on the clip, so the next link can find it from any scope,
            in this run or a later one. */
-        sh[state.upscale ? "lastUp" : "lastOut"] = { name: out.name,
-                       subfolder: out.subfolder || "", type: out.type || "output", t: Date.now() };
-        storeRecord(proj(), sh, state.upscale ? "lastUp" : "lastOut", sh[state.upscale ? "lastUp" : "lastOut"]);
+        {   /* a de-rope is recorded apart: the draft keeps the take it was made from */
+          const rk = state.upscale ? "lastUp" : state.derope ? "lastDerope" : "lastOut";
+          sh[rk] = { name: out.name,
+                     subfolder: out.subfolder || "", type: out.type || "output", t: Date.now() };
+          storeRecord(proj(), sh, rk, sh[rk]);
+        }
         refreshLatentsSoon();
         run.made.push(out.name);
         run.durs.push(Date.now() - run.clipT0);
@@ -8703,53 +9032,48 @@ function buildUI(node) {
     stash();
     if (!p.shots.length) { alert("H3 Studio: this project has no clips yet."); return; }
     if (asNew) projHandle = null;
-    busy("saving project\u2026");
-    let wrote = false;
+    const blob = projectBlob();
+    const stem = (p.name || "h3-project").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "h3-project";
+    const suggested = stem + ".h3proj.json";
     try {
-      const blob = projectBlob();
-      const stem = (p.name || "h3-project").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "h3-project";
-      const suggested = stem + ".h3proj.json";
-      if (projHandle) {
-        const w = await projHandle.createWritable();
-        await w.write(blob); await w.close();
-        projLabel = projHandle.name;
-        wrote = true;
-      } else {
-        let cancelled = false, noDialog = !window.showSaveFilePicker;
-        if (!noDialog) {
-          try {
-            const h = await withPicker(() => window.showSaveFilePicker({
-              suggestedName: suggested,
-              types: [{ description: "H3 Studio project", accept: { "application/json": [".json"] } }],
-            }));
-            const w = await h.createWritable();
-            await w.write(blob); await w.close();
-            projHandle = h; projLabel = h.name;
-            wrote = true;
-          } catch (e) {
-            if (e && e.name === "AbortError") cancelled = true;
-            else if (pickerUnavailable(e)) {
-              console.warn("[H3 Studio] save dialog refused, downloading instead", e);
-              noDialog = true;
-            } else throw e;
-          }
+      /* Dialog and permission first, nothing disabled yet: a dialog that
+         never answers must not take the toolbar with it (issue 44). */
+      let handle = projHandle;
+      if (handle && !(await canWrite(handle))) handle = null;
+      if (!handle && canSavePicker()) {
+        try {
+          handle = await withPicker(() => window.showSaveFilePicker({
+            suggestedName: suggested,
+            types: [{ description: "H3 Studio project", accept: { "application/json": [".json"] } }],
+          }));
+        } catch (e) {
+          if (e && e.name === "AbortError") return;
+          markPickerBroken(e, "save");
         }
-        /* Download fallback: either there is no File System Access here, or
-         * the dialog refused us. Either way the project is not lost, and it
-         * is said out loud - a silent save reads as a save that did not
-         * happen. */
-        if (noDialog && !cancelled && !wrote) {
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = suggested;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }
+      busy("saving project\u2026");
+      let wrote = false;
+      if (handle) {
+        try {
+          await writeHandle(handle, blob);
+          projHandle = handle; projLabel = handle.name;
+          wrote = true;
+        } catch (e) {
+          console.warn("[H3 Studio] could not write " + handle.name + ", downloading instead", e);
+          projHandle = null;
+          downloadInstead(blob, suggested, "project",
+                          `could not write \u201c${handle.name}\u201d (${whyText(e)})`);
           projLabel = suggested;
           wrote = true;
-          alert("H3 Studio: the save dialog was not available, so the project was "
-                + "downloaded as \u201c" + suggested + "\u201d to your usual "
-                + "downloads folder instead.");
         }
+      }
+      /* Download fallback: no File System Access here, or the dialog
+       * refused us. Either way the project is not lost, and it is said out
+       * loud - a silent save reads as a save that did not happen. */
+      if (!wrote) {
+        downloadInstead(blob, suggested, "project");
+        projLabel = suggested;
+        wrote = true;
       }
       /* Snapshot AFTER a write that actually happened, never after an
        * abandoned dialog. Revert then means "back to what I last saved",
@@ -8806,10 +9130,33 @@ function buildUI(node) {
     const p = proj();
     stash();
     if (!p.shots.length) { alert("H3 Studio: this project has no clips yet."); return; }
+    const stem = (p.name || "h3-project").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "h3-project";
+    /* Named .h3proj.zip rather than .h3projpack: it IS a zip, and an
+     * extension the OS recognises is one less thing to explain to whoever
+     * you hand it to. openProject still accepts the old .h3projpack. */
+    const suggested = stem + ".h3proj.zip";
+
+    /* Where to put it is asked FIRST. Packing fetches every piece of media,
+     * and by the end of that the click is long gone - Chrome then refuses
+     * the dialog and the pack could only ever be downloaded (issue 44). */
+    let handle = null;
+    if (canSavePicker()) {
+      try {
+        handle = await withPicker(() => window.showSaveFilePicker({
+          suggestedName: suggested,
+          types: [{ description: "H3 Studio project pack",
+                    accept: { "application/zip": [".zip", ".h3projpack"] } }],
+        }));
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        markPickerBroken(e, "save");
+      }
+    }
+
     busy("packing project\u2026");
     try {
       const shots = clone(p.shots);
-      shots.forEach((s) => { delete s.lastOut; delete s.lastUp; });  // paths on this machine only
+      shots.forEach((s) => { delete s.lastOut; delete s.lastUp; delete s.lastDerope; });  // paths on this machine only
       const entries = [];
       const add = makeAssetAdder(entries, new Map(), new Set());
       for (const s of shots) await packSlots(s.state.slots, add);
@@ -8823,12 +9170,6 @@ function buildUI(node) {
         name: p.name || "", idx: p.idx, shots, song, timing: p.timing || null,
       }, null, 1)) });
 
-      const stem = (p.name || "h3-project").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "h3-project";
-      /* Named .h3proj.zip rather than .h3projpack: it IS a zip, and an
-       * extension the OS recognises is one less thing to explain to whoever
-       * you hand it to. openProject still accepts the old .h3projpack. */
-      const suggested = stem + ".h3proj.zip";
-
       /* The zip writer uses 32-bit offsets and sizes (no ZIP64) and stores
        * entries uncompressed, so the whole archive has to stay under 4 GB.
        * Video reference clips are packed WHOLE - trim points are metadata -
@@ -8837,6 +9178,8 @@ function buildUI(node) {
       let total = 0;
       for (const e of entries) total += e.data.length;
       if (total > 3.8e9) {
+        /* the dialog already made an empty file under that name */
+        if (handle && handle.remove) { try { await handle.remove(); } catch (_) {} }
         const gb = (total / 1e9).toFixed(1);
         alert(`H3 Studio: this project would pack to about ${gb} GB, past the 4 GB `
             + `limit of the pack format. Trim or re-encode the reference videos `
@@ -8845,33 +9188,16 @@ function buildUI(node) {
       }
       const blob = await zipWrite(entries);
 
-      let cancelled = false, noDialog = !window.showSaveFilePicker;
-      if (!noDialog) {
+      if (handle) {
         try {
-          const h = await withPicker(() => window.showSaveFilePicker({
-            suggestedName: suggested,
-            types: [{ description: "H3 Studio project pack",
-                      accept: { "application/zip": [".zip", ".h3projpack"] } }],
-          }));
-          const w = await h.createWritable();
-          await w.write(blob); await w.close();
+          await writeHandle(handle, blob);
         } catch (e) {
-          if (e && e.name === "AbortError") cancelled = true;
-          else if (pickerUnavailable(e)) {
-            console.warn("[H3 Studio] save dialog refused, downloading instead", e);
-            noDialog = true;
-          } else throw e;
+          console.warn("[H3 Studio] could not write " + handle.name + ", downloading instead", e);
+          downloadInstead(blob, suggested, "project pack",
+                          `could not write \u201c${handle.name}\u201d (${whyText(e)})`);
         }
-      }
-      if (noDialog && !cancelled) {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = suggested;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 20000);
-        alert("H3 Studio: the save dialog was not available, so the pack was "
-              + "downloaded as \u201c" + suggested + "\u201d to your usual "
-              + "downloads folder instead.");
+      } else {
+        downloadInstead(blob, suggested, "project pack");
       }
     } catch (e) {
       alert("H3 Studio: could not pack the project \u2014 " + e);
@@ -8887,7 +9213,7 @@ function buildUI(node) {
       let d, remap = null;
 
       if (isPack) {
-        const map = await zipRead(await picked.file.arrayBuffer());
+        const map = await zipRead(await fileBytes(picked.file));
         const raw = map.get("project.json");
         if (!raw) throw new Error("pack has no project.json");
         d = JSON.parse(new TextDecoder().decode(raw));
@@ -8903,7 +9229,7 @@ function buildUI(node) {
           }
         }
       } else {
-        d = JSON.parse(await picked.file.text());
+        d = JSON.parse(await fileText(picked.file));
       }
 
       if (!d || !Array.isArray(d.shots)) throw new Error("not an H3 Studio project file");
@@ -8935,6 +9261,7 @@ function buildUI(node) {
               type: typeof s.lastOut.type === "string" ? s.lastOut.type : "output" }
           : null,
         lastUp: pickOf(s && s.lastUp),
+        lastDerope: pickOf(s && s.lastDerope),
         state: parseInitial(JSON.stringify((s && s.state) || {})),
       }));
       /* A file written before links has no link fields at all, so infer them
@@ -8944,7 +9271,8 @@ function buildUI(node) {
       if (!p.song) delete p.song;
       if (!(d.meta && d.meta.links)) inferLinks(p.shots);
       if (p.shots[0]) p.shots[0].link = false;
-      p.shots.forEach((s) => { if (!s.lastOut) delete s.lastOut; if (!s.lastUp) delete s.lastUp; });
+      p.shots.forEach((s) => { if (!s.lastOut) delete s.lastOut; if (!s.lastUp) delete s.lastUp;
+                               if (!s.lastDerope) delete s.lastDerope; });
       node.properties.gcast_links = 1;
       if (remap) {
         const fix = (it) => { if (it && it.file && remap.has(it.file)) it.file = remap.get(it.file); };
@@ -8983,7 +9311,7 @@ function buildUI(node) {
      the next link continued from the old place. The guide alone holds the
      join. Every workflow saved before v4 is switched off once; turning it
      back on after that sticks. */
-  const SETTING_DEFAULTS = { seamRef: false, seamRefV: 4, clipList: false, overlap: 22, takesAll: false, bandUp: false };
+  const SETTING_DEFAULTS = { seamRef: false, seamRefV: 4, clipList: false, overlap: 22, takesAll: false, bandUp: false, freeVram: false };
   function settings() {
     node.properties = node.properties || {};
     const cur = node.properties.gcast_settings;
@@ -9042,6 +9370,18 @@ function buildUI(node) {
       + "in the draft workflow too.";
     bcb.onchange = () => { settings().bandUp = bcb.checked; commit(); tlSig = ""; paintTimeline(); };
     setPanel.append(brow);
+
+    /* Free VRAM before sampling. Off by default: it costs a reload of the
+       model each run, and only earns that when renders stall at random. */
+    const vrow = el("label", "gcast-set-row line");
+    const vcb = el("input"); vcb.type = "checkbox"; vcb.checked = !!cfg.freeVram;
+    vrow.append(vcb, el("div", "t", "Free VRAM before sampling"));
+    vrow.title = "Once the prompt and references are encoded, unload every model and "
+      + "empty the GPU cache, so the sampler loads H3 into a clean card. Fixes renders "
+      + "that crawl at random until you purge the models by hand. Costs a few seconds "
+      + "per run to reload the model.";
+    vcb.onchange = () => { settings().freeVram = vcb.checked; commit(); };
+    setPanel.append(vrow);
 
     const orow = el("div", "gcast-set-row line");
     orow.append(el("div", "t", "Continuation overlap"));
@@ -11492,7 +11832,7 @@ function buildUI(node) {
 /* Printed once on load: which build of this file the browser is running.
    Browsers cache extension scripts hard, so "I updated it and nothing
    changed" is answered by this line before anything else. */
-const H3_BUILD = "1.5.0 + TWL dialogue prototype \u00b7 2026-11-10";
+const H3_BUILD = "1.5.5 + TWL dialogue prototype \u00b7 2026-12-14";
 console.log(`[H3 Studio] build ${H3_BUILD}`);
 
 /* Keep the studio overlay on the node's width. A stored width that is not
