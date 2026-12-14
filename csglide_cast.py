@@ -23,6 +23,11 @@ import torch
 from PIL import Image, ImageOps
 
 import folder_paths
+
+try:
+    from .csglide_paths import PathRefused, clean_text, is_absolute_text, safe_path
+except ImportError:  # loaded outside the package (tests)
+    from csglide_paths import PathRefused, clean_text, is_absolute_text, safe_path
 import nodes
 import comfy.model_management
 import comfy.nested_tensor
@@ -160,17 +165,25 @@ def _empty_av_latent(width, height, length, batch_size=1):
 # --------------------------------------------------------------------------
 
 def _resolve_asset(ref):
-    """Find an uploaded asset. Tries the ref as given, then each asset folder."""
+    """Find an uploaded asset. Tries the ref as given, then each asset folder,
+    all inside input/. A ref that points outside ComfyUI's folders (absolute,
+    UNC, '..', a symlink out) raises PathRefused before the disk is touched."""
     if not ref:
         return None
-    root = folder_paths.get_input_directory()
-    candidates = [os.path.join(root, ref)]
-    base = os.path.basename(ref)
-    for sub in (ASSET_SUBFOLDER,) + LEGACY_ASSET_SUBFOLDERS:
-        candidates.append(os.path.join(root, sub, base))
-    candidates.append(os.path.join(root, base))
-    for path in candidates:
-        if path and os.path.isfile(path):
+    ref = clean_text(ref)
+    if not ref:
+        return None
+    if is_absolute_text(ref):
+        # Only a full path that already sits inside input/output/temp, as
+        # H3 Studio's own source_video output is.
+        return safe_path(ref)
+    path = safe_path(ref, bases=("input",))
+    if path:
+        return path
+    base = os.path.basename(ref.replace("\\", "/"))
+    for sub in (ASSET_SUBFOLDER,) + LEGACY_ASSET_SUBFOLDERS + ("",):
+        path = safe_path(os.path.join(sub, base) if sub else base, bases=("input",))
+        if path:
             return path
     return None
 
@@ -213,6 +226,14 @@ def _parse_upscale(raw):
             "overlap": ov if ov in (5, 22, 39) else (22 if ov > 0 else 0)}
 
 
+def _parse_derope(raw):
+    """DE-ROPE PASS: the clip's draft take whose .h3full is handed out as the
+    latent, at the draft's own size, for a de-rope workflow to re-time."""
+    if not isinstance(raw, dict):
+        return None
+    return {"src": _clean_origin(raw.get("src"))}
+
+
 def _render_path(org, ext=None):
     """A recorded render ({name, subfolder, type}) -> an absolute path inside
     output/ or temp/, optionally with its extension swapped. None if it is
@@ -234,11 +255,16 @@ def _render_path(org, ext=None):
 _RENDER_EXT = (".mkv", ".mp4", ".mov", ".webm")
 
 
-def _latest_for_clip(c):
+def _latest_for_clip(c, derope=False):
     """Every render of one project clip, newest first, found by the name
     clip_label gives it: output/<project>/<NN>_<name>_<counter>.<ext>, as
     [(origin, mtime)]. Skips preview proxies and the file recorded as the
-    clip's UPSCALE. None when nothing matches."""
+    clip's UPSCALE. None when nothing matches.
+
+    derope=True also lists the de-rope pass's renders, which go out as
+    <NN>_<name>_derope_<counter>.<ext>: wanted by the Takes list (and its
+    Delete), never by the draft lookups, which must not mistake one for a
+    draft."""
     try:
         idx = int(c.get("index") or 0)
         cnt = int(c.get("count") or 0)
@@ -258,7 +284,8 @@ def _latest_for_clip(c):
         return None
     up = c.get("up")
     skip = os.path.basename(up["name"]) if isinstance(up, dict) and isinstance(up.get("name"), str) else ""
-    pat = re.compile(r"^%s_\d+(%s)$" % (re.escape(stem), "|".join(re.escape(e) for e in _RENDER_EXT)),
+    pat = re.compile(r"^%s%s_\d+(%s)$" % (re.escape(stem), "(_derope)?" if derope else "",
+                                            "|".join(re.escape(e) for e in _RENDER_EXT)),
                      re.IGNORECASE)
     try:
         names = os.listdir(folder)
@@ -277,6 +304,9 @@ def _latest_for_clip(c):
     found.sort(reverse=True)
     sub = sub.replace("\\", "/")
     return [({"name": n, "subfolder": sub, "type": "output"}, mt) for mt, n in found]
+
+
+_DEROPE_TAKE = re.compile(r"_derope_\d+\.[^.]+$", re.IGNORECASE)
 
 
 def _latent_hw(path):
@@ -307,6 +337,27 @@ def _draft_check(org, canvas_hw):
             hw = _latent_hw(path)
             if hw:
                 return hw == canvas_hw
+    return None
+
+
+def _draft_on_disk(cfg, with_derope=False):
+    """The newest render of this clip that has a .h3full beside it and is
+    provably a draft (latent at the clip's canvas size, so never an upscale).
+    Used when h3_data carries no recorded draft - API and serverless runs have
+    no panel to fill upscale.src / derope.src in (issue #49).
+
+    with_derope: the upscale pass also takes a de-roped take when it is the
+    newest, same as the panel does. The de-rope pass itself never does."""
+    clip = cfg.get("clip")
+    if not clip:
+        return None
+    look = {"name": clip["name"], "index": clip["index"], "count": clip["count"],
+            "project": clip["project"], "width": cfg.get("width"),
+            "height": cfg.get("height")}
+    canvas = _canvas_hw(look)
+    for org, _mt in (_latest_for_clip(look, derope=with_derope) or []):
+        if _render_path(org, FULL_SIDECAR) and _draft_check(org, canvas) is True:
+            return org
     return None
 
 
@@ -929,6 +980,12 @@ def parse_h3_data(raw):
         # Join the previous clip's UPSCALED render. Sent by the panel only
         # while the Render row's "upscale" box is on.
         "upscale": _parse_upscale(data.get("upscale")),
+        # DE-ROPE PASS: like the upscale pass, the clip is built from the full
+        # latent saved with its draft instead of an empty one, but handed out
+        # at the draft size, for H3 de-rope (Time Smear -> pass 2 -> Exact
+        # Recover). The render goes out as <clip>_derope and is not recorded
+        # as the clip's draft, so the draft stays the one with the .h3full.
+        "derope": _parse_derope(data.get("derope")),
         # SAVE LATENT: what Glide Video writes beside the render, chosen once in
         # the project settings instead of on every Glide Video. The panel sends
         # "tail" by itself during an upscale pass (the refined tail is what the
@@ -936,6 +993,12 @@ def parse_h3_data(raw):
         # output.
         "save_latent": (data.get("save_latent")
                         if data.get("save_latent") in ("full", "tail", "off") else "full"),
+        # FREE VRAM BEFORE SAMPLING (Settings, off by default). Unloads every
+        # model and empties the CUDA cache once the conditioning is built, so
+        # the sampler loads H3 into a clean card instead of next to whatever
+        # the last run left (encoder, VAE, old latents) - the leftovers that
+        # tip a big clip into the driver's slow system-RAM fallback.
+        "free_vram": bool(data.get("free_vram")),
         "clip": clip,
         "song": _parse_song(data.get("song")),
         "audio_mode": "timeline" if data.get("audio_mode") == "timeline" else "ref",
@@ -1433,7 +1496,7 @@ try:
             up_name = os.path.basename(up["name"]) if isinstance(up, dict) and isinstance(up.get("name"), str) else ""
             look = dict(c)
             look["up"] = None                  # list the upscale too, flagged
-            cands = list(_latest_for_clip(look) or [])
+            cands = list(_latest_for_clip(look, derope=True) or [])
             rec = _clean_origin(c.get("rec"))
             if rec is not None and _render_path(rec) is not None \
                     and not any(o["name"] == rec["name"] for o, _ in cands):
@@ -1452,13 +1515,15 @@ try:
                 full = _render_path(o, FULL_SIDECAR)
                 tail = _render_path(o, LATENT_SIDECAR)
                 hw = _latent_hw(full or tail) if (full or tail) else None
-                is_up = (o["name"] == up_name
+                # a de-rope pass render: <clip>_derope_<counter>, at the draft's size
+                is_der = _DEROPE_TAKE.search(o["name"]) is not None
+                is_up = not is_der and (o["name"] == up_name
                          or (hw is not None and canvas is not None and full is None
                              and hw[0] * hw[1] > canvas[0] * canvas[1]))
                 out.append({"name": o["name"], "subfolder": o["subfolder"], "type": o["type"],
                             "mtime": mt, "full": full is not None, "tail": tail is not None,
                             "w": hw[1] * 16 if hw else 0, "h": hw[0] * 16 if hw else 0,
-                            "upscale": is_up})
+                            "upscale": is_up, "derope": is_der})
             return out
 
         try:
@@ -1503,10 +1568,10 @@ try:
             look["up"] = None                       # upscales are takes too
             sub = org["subfolder"].replace("\\", "/").strip("/")
             mine = any(o["name"] == org["name"] and o["subfolder"].strip("/") == sub
-                       for o, _ in (_latest_for_clip(look) or []))
+                       for o, _ in (_latest_for_clip(look, derope=True) or []))
             if not mine:
                 return "not a take of this clip"
-            if in_use(c.get("rec")) or in_use(c.get("up")):
+            if in_use(c.get("rec")) or in_use(c.get("up")) or in_use(c.get("der")):
                 return "this take is in use - pick another one first"
             video = _render_path(org)
             if video is None:
@@ -1547,6 +1612,8 @@ try:
             # that is indistinguishable from a hung render.
             loop = asyncio.get_running_loop()
             got = await loop.run_in_executor(None, pick_reference_span_cached, ref)
+        except PathRefused as exc:
+            return _web.json_response({"error": str(exc)}, status=403)
         except Exception as exc:
             return _web.json_response({"error": str(exc)}, status=500)
         if got is None:
@@ -2014,28 +2081,63 @@ class CSGlideCast:
                      "cglide_weight": weight}
 
     @staticmethod
-    def _load_full(up, cfg):
+    def _free_vram(cfg):
+        """Settings -> Free VRAM before sampling. Runs after the last encode of
+        the node (refs, guide, latent hold), so nothing here needs the text
+        encoder or the VAE again; the sampler then loads H3 on its own.
+        Costs one reload of the model from RAM per run, which is why it is
+        off by default."""
+        if not cfg.get("free_vram"):
+            return
+        import gc
+        mm = comfy.model_management
+        try:
+            dev = mm.get_torch_device()
+            before = mm.get_free_memory(dev)
+            mm.unload_all_models()
+            gc.collect()
+            mm.soft_empty_cache()
+            after = mm.get_free_memory(dev)
+            print("[H3 Studio] free VRAM before sampling: %.1f GB -> %.1f GB free"
+                  % (before / 1073741824, after / 1073741824))
+        except Exception as e:                      # never block a render on this
+            print("[H3 Studio] free VRAM before sampling skipped: %s" % e)
+
+    @staticmethod
+    def _load_full(up, cfg, what="upscale"):
         """The clip's saved full latent, as (latent, frame_count, width, height)."""
-        if not up.get("src"):
+        src = up.get("src")
+        if not src:
+            # No panel filled it in: an API / serverless run (issue #49), or a
+            # workflow saved before the draft existed. Find the draft on disk
+            # by the clip's own name, the way the latent band does.
+            src = _draft_on_disk(cfg, with_derope=(what == "upscale"))
+            if src:
+                print("[H3 Studio] %s pass: no draft recorded in h3_data, using "
+                      "the clip's newest draft on disk: %s"
+                      % (what, "/".join(p for p in (src["subfolder"], src["name"]) if p)))
+        if not src:
             who = clip_label(cfg) or "this clip"
             raise FileNotFoundError(
-                "H3 Studio upscale pass: %s has no draft render recorded, so there "
-                "is no latent to upscale. The upscale pass works on a project clip "
-                "whose draft was rendered with save_latent = full. To upscale any "
-                "other take, load its .h3full with Glide Latent Load instead." % who)
-        path = _render_path(up.get("src"), FULL_SIDECAR)
+                "H3 Studio %s pass: %s has no draft render recorded, and none was "
+                "found on disk under its name, so there is no latent to %s. The "
+                "%s pass works on a project clip whose draft was rendered with "
+                "save_latent = full (filename_prefix wired from H3 Studio's "
+                "clip name). For any other take, load its .h3full with Glide "
+                "Latent Load instead." % (what, who, what, what))
+        path = _render_path(src, FULL_SIDECAR)
         if path is None:
             who = clip_label(cfg) or "this clip"
             raise FileNotFoundError(
-                "H3 Studio upscale pass: %s has no full latent (.h3full) next to its "
+                "H3 Studio %s pass: %s has no full latent (.h3full) next to its "
                 "draft render. Render its draft with save_latent = full on Glide "
-                "Video, then run the upscale pass again." % who)
+                "Video, then run the %s pass again." % (what, who, what))
         from safetensors.torch import load_file
         saved = load_file(path)
         video = saved.get("video")
         if video is None or video.dim() != 5:
-            raise ValueError("H3 Studio upscale pass: %s holds no video latent"
-                             % os.path.basename(path))
+            raise ValueError("H3 Studio %s pass: %s holds no video latent"
+                             % (what, os.path.basename(path)))
         dev = comfy.model_management.intermediate_device()
         video = video.to(dev)
         audio = saved.get("audio")
@@ -2045,7 +2147,7 @@ class CSGlideCast:
             samples = video
         t = int(video.shape[2])
         frames = 5 if t <= 2 else ((t - 2) // 5) * 17 + 5
-        print("[H3 Studio] upscale pass: loaded %s" % os.path.basename(path))
+        print("[H3 Studio] %s pass: loaded %s" % (what, os.path.basename(path)))
         return ({"samples": samples}, frames,
                 int(video.shape[4]) * 16, int(video.shape[3]) * 16)
 
@@ -2315,6 +2417,7 @@ class CSGlideCast:
                          else "x%g refine multiplier" % refine_mul,
                          (", joins onto %s (%d overlap)"
                           % (os.path.basename(up_source), up_overlap)) if up_source else ""))
+                self._free_vram(cfg)
                 return (latent, up_overlap, up_source, clip_label(cfg), locked_audio,
                         cond, self._without_keyframes(refine),
                         out_w, out_h, frame_count, seconds, refine_mul, "tail")
@@ -2341,7 +2444,11 @@ class CSGlideCast:
             source = ""
             if cfg.get("cont"):
                 source = _resolve_asset(cfg["cont"]["file"]) or cfg["cont"]["file"]
-            return (lat, overlap, source, clip_label(cfg), locked_audio, cond,
+            label = clip_label(cfg)
+            if der and label:
+                label += "_derope"
+            self._free_vram(cfg)
+            return (lat, overlap, source, label, locked_audio, cond,
                     self._without_keyframes(refine_cond
                                             if refine_cond is not None else cond),
                     width, height, frame_count, seconds, refine_mul,
@@ -2355,6 +2462,14 @@ class CSGlideCast:
         latent, locked_audio = self._lock_audio(cfg, audio_vae, latent, seconds)
 
         up = cfg.get("upscale")
+        der = cfg.get("derope") if not up else None
+        if der:
+            latent, frame_count, width, height = self._load_full(der, cfg, "de-rope")
+            seconds = frame_count / FPS
+            locked_audio = self._silence()         # the take already has its sound
+            cfg["cont"] = None                     # and its join
+            print("[H3 Studio] de-rope pass: %s, %d frames at %dx%d"
+                  % (clip_label(cfg) or "clip", frame_count, width, height))
         up_source, up_overlap = "", 0
         if up:
             latent, frame_count, width, height = self._load_full(up, cfg)
